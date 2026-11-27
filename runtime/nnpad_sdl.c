@@ -665,9 +665,14 @@ static void reassign_all(void) {                  /* [players] changed in the fi
         say("nn::pad: \"%s\" -> player %d\n", g_dev[i].name, g_dev[i].slot + 1);
     }
 }
-#define RUMBLE_MIN_MS   40                        /* <= 25 Hz: LM3 sends HD rumble at 200 Hz x 2 actuators; Steam Deck's HIDAPI driver sends synchronous USB EP0 HIDIOCSFEATURE reports */
-#define RUMBLE_DEADBAND 512                       /* ~0.8% of 65535: skip tiny 5 ms waveform jitter while motors are already running */
+#define RUMBLE_MIN_MS     40                      /* <= 25 Hz: LM3 sends HD rumble at 200 Hz x 2 actuators; Steam Deck's HIDAPI driver sends synchronous USB EP0 HIDIOCSFEATURE reports */
+#define RUMBLE_SURGE_MS   12                      /* #74: fast-path large upward jumps (e.g. Burst / short impacts whose ramp-in consumed !was) so peaks are not swallowed inside the 40 ms window */
+#define RUMBLE_SURGE_STEP 8192                    /* ~12.5% of 65535 upward jump qualifies for RUMBLE_SURGE_MS */
+#define RUMBLE_DEADBAND   512                     /* ~0.8% of 65535: skip tiny 5 ms waveform jitter while motors are already running */
 static int rumble_diff(Uint16 a, Uint16 b) { return a > b ? (int)(a - b) : (int)(b - a); }
+static int rumble_surge(Uint16 rl, Uint16 rh, Uint16 prev_l, Uint16 prev_h) {
+    return (int)rl - (int)prev_l >= RUMBLE_SURGE_STEP || (int)rh - (int)prev_h >= RUMBLE_SURGE_STEP;
+}
 static void dev_rumble_send(Dev *d, Uint16 rl, Uint16 rh, ULONGLONG now) {     /* lock held */
     d->rl = rl; d->rh = rh; d->rpend = 0; d->rsent = now;
     if (d->gp) SDL_RumbleGamepad(d->gp, rl, rh, rl || rh ? 30000 : 0);
@@ -675,12 +680,14 @@ static void dev_rumble_send(Dev *d, Uint16 rl, Uint16 rh, ULONGLONG now) {     /
 }
 static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /* lock held */
     if (!d->rpend || (!d->gp && !d->js) || g_cfg.input == 1) return;
-    if (now - d->rsent < RUMBLE_MIN_MS) return;
     Uint16 rl = d->rwant_l, rh = d->rwant_h;
+    ULONGLONG dt = now >= d->rsent ? now - d->rsent : 0;
+    int surge = rumble_surge(rl, rh, d->rl, d->rh);
+    if (dt < (surge ? RUMBLE_SURGE_MS : RUMBLE_MIN_MS)) return;
     int active = rl || rh, was = d->rl || d->rh;
     if (!active && !was) { d->rpend = 0; return; }
     if (active && was && rumble_diff(rl, d->rl) < RUMBLE_DEADBAND && rumble_diff(rh, d->rh) < RUMBLE_DEADBAND) {
-        if (now - d->rsent > 20000) dev_rumble_send(d, rl, rh, now);
+        if (dt > 20000) dev_rumble_send(d, rl, rh, now);
         else d->rpend = 0;
         return;
     }
@@ -987,13 +994,14 @@ void nnpad_rumble(int player, float low, float high) {
         float l = low * s, h = high * s;
         Uint16 rl = (Uint16)(l >= 1 ? 65535 : l <= 0 ? 0 : (int)(l * 65535.0f)), rh = (Uint16)(h >= 1 ? 65535 : h <= 0 ? 0 : (int)(h * 65535.0f));
         ULONGLONG now = GetTickCount64();
+        ULONGLONG dt = now >= d->rsent ? now - d->rsent : 0;
         int active = rl || rh, was = d->rl || d->rh;
         if (!active) {
             d->rpend = 0;
             if (was) dev_rumble_send(d, 0, 0, now);                                    /* stop immediately */
-        } else if (!was || now - d->rsent > 20000) {
+        } else if (!was || dt > 20000) {
             dev_rumble_send(d, rl, rh, now);                                           /* start from rest or keep-alive immediately */
-        } else if (now - d->rsent >= RUMBLE_MIN_MS) {
+        } else if (dt >= RUMBLE_MIN_MS || (dt >= RUMBLE_SURGE_MS && rumble_surge(rl, rh, d->rl, d->rh))) {
             if (rumble_diff(rl, d->rl) >= RUMBLE_DEADBAND || rumble_diff(rh, d->rh) >= RUMBLE_DEADBAND)
                 dev_rumble_send(d, rl, rh, now);
             else d->rpend = 0;
@@ -1571,6 +1579,18 @@ int nnpad_selftest(const NnHidHooks *h) {
             nnpad_poll(1);
             int flushed = g_vj[0].calls == c0 + 1 && near_(g_vj[0].lo, (int)(0.8f * 65535.0f), 4) && near_(g_vj[0].hi, (int)(0.45f * 65535.0f), 4);
             check(coalesced && flushed, "rumble rate-limit: rapid updates within 40 ms coalesce and the latest value flushes once the window elapses");
+        }
+        {   /* #74: short/ramped impact (tiny initial sample + strong upward surge) flushes at RUMBLE_SURGE_MS instead of being swallowed by the 40 ms window */
+            h->vibrate(0, 0, 0);
+            int c0 = g_vj[0].calls;
+            h->vibrate(0, 0.02f, 0.0f);
+            int started = g_vj[0].calls == c0 + 1;
+            h->vibrate(0, 0.85f, 0.60f);
+            int held = g_vj[0].calls == c0 + 1;
+            Sleep(RUMBLE_SURGE_MS + 6);
+            nnpad_poll(1);
+            int surged = g_vj[0].calls == c0 + 2 && near_(g_vj[0].lo, (int)(0.85f * 65535.0f), 4) && near_(g_vj[0].hi, (int)(0.60f * 65535.0f), 4);
+            check(started && held && surged, "rumble surge fast-path: strong upward jump after a small ramp-in reaches the pad at RUMBLE_SURGE_MS");
         }
         h->vibrate(0, 0, 0);
         check(g_vj[0].lo == 0 && g_vj[0].hi == 0, "rumble stop reaches the pad immediately");
