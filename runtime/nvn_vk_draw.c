@@ -5112,6 +5112,11 @@ static int draw_prepare(unsigned prim) {
      * which hashed the machine code each time). */
     VStage *cur = R.prog[0]->st[0].vk, *cur1 = depth_only ? NULL : R.prog[1]->st[1].vk;
     int no_early = (R.alpha_func > 0 && R.alpha_func < 8) || R.ms[1] != 0;
+    {   /* [issue 131] integer colour targets take the fragment stage translated with integer outputs (vstage_get) */
+        int32_t cf[8];
+        for (int i = 0; i < 8; i++) { Tex *t = i < R.ncol ? R.col[i].tex : NULL; cf[i] = t && !t->dead && t->vk ? (int32_t)((VTex *)t->vk)->fmt : 0; }
+        g_draw_iout = iout_of(cf, R.ncol);
+    }
     VStage *fs = depth_only ? NULL : vstage_get(R.prog[1], 1, key1, no_early && cur1 && cur1->fo == MX_FO_NO_EARLY ? MX_FO_NO_EARLY : 0);
     VStage *vs = vstage_get(R.prog[0], 0, key0, cur ? cur->fo : 0);
     /* mx_translate: early fragment tests with frag0 / alpha test are right only while neither the alpha function (0 off, 8 always,
