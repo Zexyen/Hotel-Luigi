@@ -113,11 +113,28 @@ static int fga_context(int rw, int rh) {
     GA.ver.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION; GA.ver.header.pNext = &GA.vk.header; GA.ver.version = FFX_FRAMEGENERATION_VERSION;
     GA.vk.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
     GA.vk.deviceContext.vkDevice = V.device; GA.vk.deviceContext.vkPhysicalDevice = V.gpu; GA.vk.deviceContext.vkDeviceProcAddr = vkGetDeviceProcAddr;
+    struct ffxConfigureDescGlobalDebug dbg; memset(&dbg, 0, sizeof dbg);      /* before the context: a failed creation says why */
+    dbg.header.type = FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG; dbg.effectId = FFX_API_EFFECT_ID_FRAMEGENERATION; dbg.fpMessage = fga_msg;
+    dbg.debugLevel = getenv("HL_FG_VERBOSE") && atoi(getenv("HL_FG_VERBOSE")) ? FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE : FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_WARNINGS;
+    {   /* the frame generation versions AMD's DLLs offer for THIS device (logged once) */
+        static int said;
+        VkDeviceContext dc = {V.device, V.gpu, vkGetDeviceProcAddr};
+        uint64_t n = 0, ids[16]; const char *names[16]; char all[256]; size_t at = 0;
+        struct ffxQueryDescGetVersions q; memset(&q, 0, sizeof q);
+        q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS; q.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION; q.device = &dc; q.outputCount = &n;
+        ffxReturnCode_t qr = A4.query(NULL, &q.header);
+        all[0] = 0;
+        if (qr == FFX_API_RETURN_OK && n) {
+            if (n > 16) n = 16;
+            q.versionIds = ids; q.versionNames = names;
+            if (A4.query(NULL, &q.header) == FFX_API_RETURN_OK)
+                for (uint64_t i = 0; i < n; i++) if (names[i] && at < sizeof all) at += (size_t)snprintf(all + at, sizeof all - at, "%s%s", at ? ", " : "", names[i]);
+        }
+        if (!said++) printf("nvn_vk_fg: AMD's frame generation versions for this GPU: %s (query result %u)\n", all[0] ? all : "none", (unsigned)qr);
+    }
+    A4.configure(NULL, &dbg.header);
     ffxReturnCode_t r = A4.create(&GA.c, &GA.cd.header, NULL);
     if (r != FFX_API_RETURN_OK || !GA.c) { GA.c = NULL; fga_off("AMD's frame generation context was not created (the GPU or driver may not have it)", r); return 0; }
-    struct ffxConfigureDescGlobalDebug dbg; memset(&dbg, 0, sizeof dbg);
-    dbg.header.type = FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG; dbg.effectId = FFX_API_EFFECT_ID_FRAMEGENERATION; dbg.fpMessage = fga_msg; dbg.debugLevel = FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_WARNINGS;
-    A4.configure(NULL, &dbg.header);
     struct ffxQueryGetProviderVersion pq; memset(&pq, 0, sizeof pq); pq.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
     A4.query(&GA.c, &pq.header);
     GA.ok = 1; GA.dw = G.w; GA.dh = G.h; GA.fmt = G.fmt; GA.rw = rw; GA.rh = rh; GA.prep = 0;
