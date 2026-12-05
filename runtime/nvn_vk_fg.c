@@ -12,11 +12,15 @@
  *         frame-generation swapchain (four queues and a present thread of its own, against display.c's pacing).
  *   dlss: nvngx_dlss.dll + nvngx_dlssg.dll, through the driver's NGX runtime as nvn_vk_dlss.c does (feature 11). NVIDIA
  *         publishes no interface for this feature outside Streamline: the parameter names are those the open project
- *         dlssg-to-fsr3 (GPL-3.0, Nukem9) reads in NVIDIA's place. A GUESS until an RTX 40 owner runs it.
+ *         dlssg-to-fsr3 (GPL-3.0, Nukem9) reads in NVIDIA's place, plus the camera matrices NVIDIA's own DLL asks for
+ *         (its log names what is missing: HL_NGX_LOG=1 in nvn_vk_dlss.c).
  * Both need what an upscaler mode makes each frame (motion vectors, the jitter, the camera): frame generation runs only
  * in frames where fsr_run ran (upscaler not off, a 3D scene). Menus and movies are presented as before.
  *
- * NOT RUN with either DLL (2026-11-16, written on Linux). The pacing was run with HL_FRAMEGEN=test.
+ * dlss RUN on 2026-12-05 (RTX 5070 Ti laptop, driver 621.40, nvngx_dlssg.dll 310.9.16, Windows): the feature is made,
+ * every scene frame gets a picture, and HL_FG_SHOT pictures lie between their two real frames (1080p and 4K, SDR and
+ * HDR10). Before that it failed twice on the real DLL: 0xbad0000a (DLSSG.ClipToPrevClip missing), then black pictures
+ * (an sRGB output without storage: see fg_make). fsr: NOT RUN with AMD's DLL yet. The pacing was run with HL_FRAMEGEN=test.
  *
  * THE PICTURE WITHOUT THE HUD (fg_draw): in a frame with a scene the game's first draw into the window texture is its last
  * post pass (FXAA from the tone map's target); the HUD's draws follow into the same texture. Before the second draw the
@@ -29,6 +33,7 @@ void nvn_front_post_fg_flush(void);                /* nvn_gl.c */
 double display_refresh_hz(void);                   /* display.c */
 static struct {
     FImg out, hud; int w, h; VkFormat fmt;         /* the generated picture, and the frame without its HUD (fg_draw): the window texture's size and format */
+    FImg bb; VkImageView out_u, hud_u, bb_u; VkFormat ufmt;      /* an sRGB window texture (no storage): bb its copy, and the UNORM views DLSS frame generation reads and writes (ufmt; 0: none needed) */
     Tex *win; LONG64 win_frame, hud_frame; int win_draws;      /* the window texture drawn into in F.frame = win_frame, the draws into it so far; hud_frame: G.hud is of that frame */
     int said;                                      /* bit per reason: said once */
     LONG64 scene_frame; int scene_w, scene_h, scene_reset;      /* fsr_run of F.frame = scene_frame left its depth and vectors (fg_scene) */
@@ -172,7 +177,7 @@ static void fga_shutdown(void) { if (GA.c) A4.destroy(&GA.c, NULL); memset(&GA, 
 static struct {
     int ok;                                        /* 0 not tried, 1 ready, -1 not available (logged once) */
     NgxParam *par; NgxHandle *h; int w, h_; VkFormat fmt;
-    float proj[16];                                /* "DLSSG.CameraViewToClip" points here */
+    float proj[16], clip_view[16], clip_prev[16], prev_clip[16], lens[16];      /* the camera matrices the DLSSG.* pointers name: NVIDIA's layout (row vectors, so ours transposed), without jitter */
 } GD;
 static void fgd_off(const char *why, NgxResult r) {
     if (GD.ok >= 0) { if (r) printf("nvn_vk_fg: DLSS frame generation is off: %s (NGX result 0x%08x)\n", why, r); else printf("nvn_vk_fg: DLSS frame generation is off: %s\n", why); }
@@ -198,36 +203,49 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
         if (GD.h) { vkDeviceWaitIdle(V.device); DL.release(GD.h); GD.h = NULL; }      /* (a new window size: rare) */
         ngx_set_u(GD.par, "CreationNodeMask", 1); ngx_set_u(GD.par, "VisibilityNodeMask", 1);
         ngx_set_u(GD.par, "Width", (unsigned)vt->w); ngx_set_u(GD.par, "Height", (unsigned)vt->h);
-        ngx_set_u(GD.par, "DLSSG.BackbufferFormat", (unsigned)vt->fmt);
+        ngx_set_u(GD.par, "DLSSG.BackbufferFormat", (unsigned)(G.ufmt ? G.ufmt : vt->fmt));      /* (the UNORM views of fg_make's images for an sRGB window texture) */
         rc_flush();
         NgxResult r = DL.create1(V.device, R.cmd, 11, GD.par, &GD.h);      /* feature 11: frame generation */
         if (r != 1 || !GD.h) { GD.h = NULL; fgd_off("the frame generation feature was not created (RTX 40 or newer, and a driver that has it)", r); return 0; }
         GD.w = vt->w; GD.h_ = vt->h; GD.fmt = vt->fmt; reset = 1;
         printf("nvn_vk_fg: DLSS frame generation feature made for %dx%d (Vulkan format %d)\n", vt->w, vt->h, (int)vt->fmt);
     }
+    if (G.ufmt) fg_copy(vt, G.bb.vt);              /* the frame as an image with a UNORM view (fg_make) */
     EView e;
     eview_of(t, vt, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
     VkImageView bview = vt_view(vt, &e, DIM_2D, 0);
-    vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vt_layout(G.ufmt ? G.bb.vt : vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vt_layout(mv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(out, VK_IMAGE_LAYOUT_GENERAL);
     NgxRes rb, rd, rm, ro, rh;
     memset(&rb, 0, sizeof rb);
     rb.range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; rb.range.levelCount = 1; rb.range.layerCount = 1;
     rd = rm = ro = rh = rb;
     vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    rh.view = G.hud.lvl[0]; rh.image = G.hud.vt->img; rh.format = G.hud.vt->fmt; rh.width = (unsigned)G.hud.vt->w; rh.height = (unsigned)G.hud.vt->h;
-    rb.view = bview; rb.image = vt->img; rb.format = vt->fmt; rb.width = (unsigned)vt->w; rb.height = (unsigned)vt->h;
+    rh.view = G.ufmt ? G.hud_u : G.hud.lvl[0]; rh.image = G.hud.vt->img; rh.format = G.ufmt ? G.ufmt : G.hud.vt->fmt; rh.width = (unsigned)G.hud.vt->w; rh.height = (unsigned)G.hud.vt->h;
+    if (G.ufmt) { rb.view = G.bb_u; rb.image = G.bb.vt->img; rb.format = G.ufmt; } else { rb.view = bview; rb.image = vt->img; rb.format = vt->fmt; } rb.width = (unsigned)vt->w; rb.height = (unsigned)vt->h;
     rd.view = F.depth_view; rd.image = vd->img; rd.format = vd->fmt; rd.width = (unsigned)vd->w; rd.height = (unsigned)vd->h; rd.range.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
     rm.view = F.img[FI_MV].lvl[0]; rm.image = mv->img; rm.format = mv->fmt; rm.width = (unsigned)mv->w; rm.height = (unsigned)mv->h;
-    ro.view = G.out.lvl[0]; ro.image = out->img; ro.format = out->fmt; ro.width = (unsigned)out->w; ro.height = (unsigned)out->h; ro.rw = 1;
+    ro.view = G.ufmt ? G.out_u : G.out.lvl[0]; ro.image = out->img; ro.format = G.ufmt ? G.ufmt : out->fmt; ro.width = (unsigned)out->w; ro.height = (unsigned)out->h; ro.rw = 1;
     float zn, zf, fov;
     fg_camera(&zn, &zf, &fov);
-    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) GD.proj[r * 4 + c] = F.c3[16 + c * 4 + r];      /* ours transposed: NVIDIA's rows are for row vectors */
-    GD.proj[8] = GD.proj[9] = 0.0f;                /* without our jitter (the projection's [0][2], [1][2]) */
+    {   /* the real nvngx_dlssg.dll refuses a frame without its camera matrices ("camera matrix DLSSG.ClipToPrevClip not
+         * found or nullptr", NGX result 0xbad0000a): view to clip, clip to view, clip to the last frame's clip and back,
+         * and clip to lens clip (no lens distortion: identity). From fsr_run's projection and its reprojection M
+         * (= previous VP x inverse(VP), what our motion vectors are made from), all without jitter. */
+        double ip[16], im[16];
+        fsr_inv4(F.proj, ip); fsr_inv4(F.clip_to_prev, im);
+        for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) {      /* ours transposed: NVIDIA's rows are for row vectors */
+            GD.proj[r * 4 + c] = (float)F.proj[c * 4 + r]; GD.clip_view[r * 4 + c] = (float)ip[c * 4 + r];
+            GD.clip_prev[r * 4 + c] = (float)F.clip_to_prev[c * 4 + r]; GD.prev_clip[r * 4 + c] = (float)im[c * 4 + r];
+            GD.lens[r * 4 + c] = r == c;
+        }
+    }
     ngx_set_p(GD.par, "DLSSG.Backbuffer", &rb); ngx_set_p(GD.par, "DLSSG.Depth", &rd); ngx_set_p(GD.par, "DLSSG.MVecs", &rm); ngx_set_p(GD.par, "DLSSG.OutputInterpolated", &ro);
     ngx_set_p(GD.par, "DLSSG.HUDLess", fg_hud_on() ? &rh : NULL); ngx_set_p(GD.par, "DLSSG.OutputReal", NULL);
     ngx_set_u(GD.par, "DLSSG.HUDLessSubrectWidth", (unsigned)G.hud.vt->w); ngx_set_u(GD.par, "DLSSG.HUDLessSubrectHeight", (unsigned)G.hud.vt->h);
-    ngx_set_p(GD.par, "DLSSG.CameraViewToClip", GD.proj);
+    ngx_set_p(GD.par, "DLSSG.CameraViewToClip", GD.proj); ngx_set_p(GD.par, "DLSSG.ClipToCameraView", GD.clip_view);
+    ngx_set_p(GD.par, "DLSSG.ClipToPrevClip", GD.clip_prev); ngx_set_p(GD.par, "DLSSG.PrevClipToClip", GD.prev_clip);
+    ngx_set_p(GD.par, "DLSSG.ClipToLensClip", GD.lens);
     ngx_set_u(GD.par, "DLSSG.EnableInterp", 1); ngx_set_u(GD.par, "DLSSG.IsRecording", 1); ngx_set_u(GD.par, "DLSSG.MultiFrameCount", 1); ngx_set_u(GD.par, "DLSSG.MultiFrameIndex", 1);
     ngx_set_u(GD.par, "DLSSG.DepthSubrectWidth", (unsigned)G.scene_w); ngx_set_u(GD.par, "DLSSG.DepthSubrectHeight", (unsigned)G.scene_h);
     ngx_set_u(GD.par, "DLSSG.MVecsSubrectWidth", (unsigned)G.scene_w); ngx_set_u(GD.par, "DLSSG.MVecsSubrectHeight", (unsigned)G.scene_h);
@@ -287,6 +305,11 @@ static void fg_arm(void) {
 }
 /* vk_present2, render thread, before the swapchain part: the picture to show BEFORE the frame `vt` (the game's window
  * texture `t`), or NULL: frame generation off, no scene in this frame, or the generator could not. */
+static void fg_free(void) {                        /* the pictures of the last window size (their views go with them) */
+    vt_garbage(G.out.vt); vt_garbage(G.hud.vt); if (G.bb.vt) vt_garbage(G.bb.vt);
+    memset(&G.out, 0, sizeof G.out); memset(&G.hud, 0, sizeof G.hud); memset(&G.bb, 0, sizeof G.bb);
+    G.out_u = G.hud_u = G.bb_u = VK_NULL_HANDLE; G.ufmt = 0;
+}
 static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
     int mode = fg_mode();
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
@@ -296,15 +319,25 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         if (d > fq.QuadPart / 20) d = fq.QuadPart / 20;
         G.half = d / 2; G.t_prev = now;
     }
-    if (!mode) { if (G.out.vt) { vt_garbage(G.out.vt); vt_garbage(G.hud.vt); memset(&G.out, 0, sizeof G.out); memset(&G.hud, 0, sizeof G.hud); G.w = 0; } return NULL; }
+    if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } return NULL; }
     if (G.w != vt->w || G.h != vt->h || G.fmt != vt->fmt || !G.out.vt) {
-        if (G.out.vt) { vt_garbage(G.out.vt); vt_garbage(G.hud.vt); }
-        memset(&G.out, 0, sizeof G.out); memset(&G.hud, 0, sizeof G.hud);
+        if (G.out.vt) fg_free();
         cmd_begin();
-        fsr_img(&G.hud, vt->fmt, vt->w, vt->h, 1, 0); G.hud.vt->layout = VK_IMAGE_LAYOUT_GENERAL; G.hud_frame = 0;
-        fsr_img(&G.out, vt->fmt, vt->w, vt->h, 1, 2 | (fmt_supported(vt->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ? 1 : 0));
-        G.out.vt->storage &= 1;                     /* (VTex.storage as fsr4_res reads it: made with storage usage) */
+        /* An sRGB window texture (the usual one) has no storage, and DLSS frame generation writes its picture from a
+         * compute pass: into an image without storage it wrote nothing (black pictures on an RTX 5070 Ti). So with such a
+         * format the pictures it reads and writes are images of ours that also have UNORM storage views (the same bits:
+         * it works on the encoded values, as on a game's UNORM swapchain), and the frame itself goes in as a copy (bb). */
+        VkFormat uf = fsr_unorm_of(vt->fmt);
+        int mut = !fmt_supported(vt->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && uf && fmt_supported(uf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ? 4 : 0;
+        fsr_img(&G.hud, vt->fmt, vt->w, vt->h, 1, mut); G.hud.vt->layout = VK_IMAGE_LAYOUT_GENERAL; G.hud_frame = 0;
+        fsr_img(&G.out, vt->fmt, vt->w, vt->h, 1, 2 | mut | (fmt_supported(vt->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ? 1 : 0));
         G.out.vt->layout = VK_IMAGE_LAYOUT_GENERAL;
+        if (mut) {
+            fsr_img(&G.bb, vt->fmt, vt->w, vt->h, 1, mut); G.bb.vt->layout = VK_IMAGE_LAYOUT_GENERAL;
+            G.out_u = fsr_unorm_view(G.out.vt); G.hud_u = fsr_unorm_view(G.hud.vt); G.bb_u = fsr_unorm_view(G.bb.vt); G.ufmt = uf;
+            G.hud.vt->storage &= 1; G.bb.vt->storage &= 1;
+        }
+        G.out.vt->storage &= 1;                     /* (VTex.storage as fsr4_res reads it: made with storage usage) */
         G.w = vt->w; G.h = vt->h; G.fmt = vt->fmt; G.last = 0;
         printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }
@@ -340,6 +373,20 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         ok = 1;
     } else ok = mode == FG_FSR ? fga_run(vt, out, reset) : fgd_run(t, vt, out, reset);
     if (!ok) return NULL;
+    {   /* TEST ONLY: HL_FG_SHOT=<frame>: from that frame on, three real frames and the pictures made before each as BMP files
+         * in HL_SHOT_DIR (fg_gen_<n>.bmp is shown between fg_real_<n-1>.bmp and fg_real_<n>.bmp) */
+        static int shot = -2, left = 3;
+        if (shot == -2) { const char *e = getenv("HL_FG_SHOT"); shot = e ? atoi(e) : -1; }
+        if (shot > 0 && F.frame >= shot && left > 0) {
+            char path[300]; const char *dir = getenv("HL_SHOT_DIR");
+            snprintf(path, sizeof path, "%s%sfg_real_%lld.bmp", dir ? dir : "", dir ? "/" : "", (long long)F.frame); save_bmp_vk(path, vt);
+            fg_copy(vt, G.hud.vt); fg_copy(out, vt);      /* the screenshot reads the game's own textures only: through the window texture, kept in G.hud (used up for this frame) meanwhile */
+            snprintf(path, sizeof path, "%s%sfg_gen_%lld.bmp", dir ? dir : "", dir ? "/" : "", (long long)F.frame); save_bmp_vk(path, vt);
+            fg_copy(G.hud.vt, vt);
+            printf("nvn_vk_fg: TEST: generated picture and real frame saved at F.frame %lld\n", (long long)F.frame);
+            left--;
+        }
+    }
     out->rs = vt->rs; out->sx = vt->sx; out->sy = vt->sy;      /* shown through the same crop and reduction as the frame */
     G.last = F.frame;
     if (G.runs++ == 0) printf("nvn_vk_fg: first generated picture (%s), the real frame follows %.2f ms later\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", (double)G.half * 1000.0 / (double)fq.QuadPart);
