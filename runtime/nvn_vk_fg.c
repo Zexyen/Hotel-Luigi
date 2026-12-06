@@ -35,6 +35,7 @@
 enum { FG_OFF, FG_FSR, FG_DLSS, FG_TEST };
 void nvn_front_post_fg_flush(void);                /* nvn_gl.c */
 double display_refresh_hz(void);                   /* display.c */
+int display_fg_cap(int hz);                         /* display.c: the game's rate at most hz (0: no cap); returns the rate now */
 void display_fg_picture(void);                     /* display.c: one generated picture sent to the window (the overlay) */
 static struct {
     FImg out, hud; int w, h; VkFormat fmt;         /* the generated picture, and the frame without its HUD (fg_draw): the window texture's size and format */
@@ -387,6 +388,12 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         if (d > fq.QuadPart / 20) d = fq.QuadPart / 20;
         G.half = d / 2; G.t_prev = now;
     }
+    double hz = display_refresh_hz();
+    int fifo = V.mode == VK_PRESENT_MODE_FIFO_KHR || V.mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+    /* A present mode that waits for the display (vsync = on, or mailbox where the driver lacks it: Intel Arc B390) on a
+     * display of 90 Hz and more: the game is released at half the refresh at most (display.c), two presents each. Below 90 Hz
+     * that would be under 45 game frames a second: frame generation stands aside there as before. */
+    int cap = mode && fifo && hz >= 90.0 ? (int)(hz / 2.0 + 0.5) : 0, paced = display_fg_cap(cap);
     if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } return NULL; }
     if (G.w != vt->w || G.h != vt->h || G.fmt != vt->fmt || !G.out.vt) {
         if (G.out.vt) fg_free();
@@ -412,9 +419,9 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
     }
     if (mode != FG_TEST && (!F.runs || F.frame <= 1 || G.scene_frame != F.frame - 1)) return NULL;      /* fsr_run did not run in this frame: a menu, a movie, upscaler = off (F.frame was counted on by fsr_present) */
     if (mode != FG_TEST && !gfx_options()->upscaler) { fg_say(0, "it needs an upscaler mode (upscaler = fsr3 or any other but off): the motion vectors come from there"); return NULL; }
-    {   /* two presents a game frame through a present mode that waits for the display: the display must show twice the game's rate */
-        double hz = display_refresh_hz();
-        if ((V.mode == VK_PRESENT_MODE_FIFO_KHR || V.mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR) && hz > 0 && hz < 1.9 * (double)fq.QuadPart / (double)(2 * G.half)) {
+    {   /* two presents a game frame through a present mode that waits for the display: the display must show twice the game's
+         * rate (under the cap above it does: the time between two frames is not checked then, its jitter would skip frames) */
+        if (fifo && hz > 0 && !(cap && paced <= cap) && hz < 1.9 * (double)fq.QuadPart / (double)(2 * G.half)) {
             fg_say(1, "the display shows fewer than twice the game's frames a second and the present mode waits for it (the game would be slowed down): a 120 Hz display for 60 fps, or vsync = off");
             return NULL;
         }
