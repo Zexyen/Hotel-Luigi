@@ -20,7 +20,11 @@
  * dlss RUN on 2026-12-05 (RTX 5070 Ti laptop, driver 621.40, nvngx_dlssg.dll 310.9.16, Windows): the feature is made,
  * every scene frame gets a picture, and HL_FG_SHOT pictures lie between their two real frames (1080p and 4K, SDR and
  * HDR10). Before that it failed twice on the real DLL: 0xbad0000a (DLSSG.ClipToPrevClip missing), then black pictures
- * (an sRGB output without storage: see fg_make). fsr: NOT RUN with AMD's DLL yet. The pacing was run with HL_FRAMEGEN=test.
+ * (an sRGB output without storage: see fg_make). The pacing was run with HL_FRAMEGEN=test.
+ * fsr RUN on 2026-12-06 (Intel Arc B390, driver 101.9175, AMD's DLLs of FSR SDK 2.4.0: frame generation 3.1.6): every
+ * scene frame gets a picture between its two real frames, 1080p 60 fps -> 120. Three things stood in the way: the driver
+ * refused AMD's descriptor pool (fga_pool), the setup without a swapchain needs FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_
+ * CONTEXT_NOTIFY, and AMD's picture comes in linear values (an sRGB window texture: G.lin, fga_run).
  *
  * THE PICTURE WITHOUT THE HUD (fg_draw): in a frame with a scene the game's first draw into the window texture is its last
  * post pass (FXAA from the tone map's target); the HUD's draws follow into the same texture. Before the second draw the
@@ -35,6 +39,7 @@ void display_fg_picture(void);                     /* display.c: one generated p
 static struct {
     FImg out, hud; int w, h; VkFormat fmt;         /* the generated picture, and the frame without its HUD (fg_draw): the window texture's size and format */
     FImg bb; VkImageView out_u, hud_u, bb_u; VkFormat ufmt;      /* an sRGB window texture (no storage): bb its copy, and the UNORM views DLSS frame generation reads and writes (ufmt; 0: none needed) */
+    FImg lin;                                      /* an sRGB window texture: AMD's picture in linear values, an image made UNORM, blitted into `out` (fga_run) */
     Tex *win; LONG64 win_frame, hud_frame; int win_draws;      /* the window texture drawn into in F.frame = win_frame, the draws into it so far; hud_frame: G.hud is of that frame */
     int said;                                      /* bit per reason: said once */
     LONG64 scene_frame; int scene_w, scene_h, scene_reset;      /* fsr_run of F.frame = scene_frame left its depth and vectors (fg_scene) */
@@ -52,6 +57,15 @@ static void fg_copy(VTex *from, VTex *to) {        /* the whole image; both are 
     vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     cmd_begin();
     vkCmdCopyImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+}
+static void fg_blit(VTex *from, VTex *to) {        /* the same size, the formats converted (linear values into sRGB); both left in their transfer layouts */
+    VkImageBlit b; memset(&b, 0, sizeof b);
+    b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
+    b.srcOffsets[1].x = from->w; b.srcOffsets[1].y = from->h; b.srcOffsets[1].z = 1; b.dstOffsets[1] = b.srcOffsets[1];
+    pass_end();
+    vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    cmd_begin();
+    vkCmdBlitImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
 }
 /* nvn_vk_draw.c, before every draw (render thread): the window texture without the HUD, see the top */
 static void fg_draw(VStage *fs) {
@@ -89,6 +103,34 @@ static void fga_off(const char *why, unsigned r) {
     if (GA.ok >= 0) { if (r) printf("nvn_vk_fg: FSR frame generation is off: %s (AMD's result %u)\n", why, r); else printf("nvn_vk_fg: FSR frame generation is off: %s\n", why); }
     GA.ok = -1;
 }
+/* AMD's Vulkan backend asks for descriptor pools of 512 descriptors of every type a set: for frame generation 16000
+ * sets, 8 million descriptors of each type, and an Intel Arc driver refuses that much (VK_ERROR_OUT_OF_HOST_MEMORY; the
+ * context was not made, AMD's result 3). Its passes take a few dozen a set, so after a refusal the same pool is asked
+ * for again with half as many of each type, until the driver makes it. AMD gets this through the vkGetDeviceProcAddr
+ * we give it (fga_gdpa). */
+static PFN_vkCreateDescriptorPool fga_pool_real;
+static VkResult VKAPI_CALL fga_pool(VkDevice d, const VkDescriptorPoolCreateInfo *ci, const VkAllocationCallbacks *al, VkDescriptorPool *o) {
+    VkResult r = fga_pool_real(d, ci, al, o);
+    if ((r != VK_ERROR_OUT_OF_HOST_MEMORY && r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_FRAGMENTATION) || !ci->poolSizeCount || ci->poolSizeCount > 16) return r;
+    VkDescriptorPoolSize s[16]; VkDescriptorPoolCreateInfo c = *ci; uint32_t most;
+    memcpy(s, ci->pPoolSizes, ci->poolSizeCount * sizeof *s); c.pPoolSizes = s;
+    do {
+        most = 0;
+        for (uint32_t i = 0; i < c.poolSizeCount; i++) { if (s[i].descriptorCount > 1) s[i].descriptorCount /= 2; if (s[i].descriptorCount > most) most = s[i].descriptorCount; }
+        r = fga_pool_real(d, &c, al, o);
+    } while ((r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_FRAGMENTATION) && most > c.maxSets);
+    printf("nvn_vk_fg: the driver refused AMD's descriptor pool (%u sets, up to %u descriptors of a type); %s with up to %u (result %d)\n",
+           ci->maxSets, ci->pPoolSizes[0].descriptorCount, r == VK_SUCCESS ? "made" : "not made even", most, (int)r);
+    return r;
+}
+static PFN_vkVoidFunction VKAPI_CALL fga_gdpa(VkDevice d, const char *name) {
+    static int trace = -1;
+    PFN_vkVoidFunction f = vkGetDeviceProcAddr(d, name);
+    if (trace < 0) trace = getenv("HL_FG_TRACE") && atoi(getenv("HL_FG_TRACE"));
+    if (!f && trace) printf("nvn_vk_fg: TEST: AMD asked for %s: the device has no such function (HL_FG_TRACE)\n", name);      /* TEST */
+    if (f && !strcmp(name, "vkCreateDescriptorPool")) { fga_pool_real = (PFN_vkCreateDescriptorPool)f; return (PFN_vkVoidFunction)fga_pool; }
+    return f;
+}
 static void fga_msg(uint32_t type, const wchar_t *m) { static int n; if (n++ < 32) printf("nvn_vk_fg: AMD's %s: %ls\n", type ? "warning" : "error", m); }
 /* the context for the window texture's size (G.w, G.h, G.fmt: known after the first present) and this scene size.
  * Called from fga_prepare, before anything of this frame uses a context: an old one goes once the GPU is idle. */
@@ -112,7 +154,7 @@ static int fga_context(int rw, int rh) {
     GA.cd.maxRenderSize.width = (uint32_t)rw; GA.cd.maxRenderSize.height = (uint32_t)rh; GA.cd.backBufferFormat = probe.description.format;
     GA.ver.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION; GA.ver.header.pNext = &GA.vk.header; GA.ver.version = FFX_FRAMEGENERATION_VERSION;
     GA.vk.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
-    GA.vk.deviceContext.vkDevice = V.device; GA.vk.deviceContext.vkPhysicalDevice = V.gpu; GA.vk.deviceContext.vkDeviceProcAddr = vkGetDeviceProcAddr;
+    GA.vk.deviceContext.vkDevice = V.device; GA.vk.deviceContext.vkPhysicalDevice = V.gpu; GA.vk.deviceContext.vkDeviceProcAddr = fga_gdpa;      /* (fga_pool) */
     struct ffxConfigureDescGlobalDebug dbg; memset(&dbg, 0, sizeof dbg);      /* before the context: a failed creation says why */
     dbg.header.type = FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG; dbg.effectId = FFX_API_EFFECT_ID_FRAMEGENERATION; dbg.fpMessage = fga_msg;
     dbg.debugLevel = getenv("HL_FG_VERBOSE") && atoi(getenv("HL_FG_VERBOSE")) ? FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE : FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_WARNINGS;
@@ -149,6 +191,7 @@ static void fga_prepare(VTex *vd, int w, int h, int reset) {
     G.id++;
     struct ffxConfigureDescFrameGeneration cf; memset(&cf, 0, sizeof cf);
     cf.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION; cf.frameGenerationEnabled = true;      /* no swapchain, no callbacks: the dispatch below is ours */
+    cf.flags = FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;      /* (without it AMD's 3.1.6 refuses the setup: it looks for its swapchain context) */
     cf.generationRect.width = GA.dw; cf.generationRect.height = GA.dh; cf.frameID = G.id;
     if (fg_hud_on() && G.hud.vt && G.hud.vt->fmt == GA.fmt) { cf.HUDLessColor = fsr4_res(G.hud.vt, FFX_API_RESOURCE_STATE_COMPUTE_READ, &bad); cf.HUDLessColor.description.usage &= ~(uint32_t)FFX_API_RESOURCE_USAGE_UAV; }      /* the image is ours for good; its picture of this frame is copied before AMD's pass reads it (fg_draw, fg_make) */
     ffxReturnCode_t r = A4.configure(&GA.c, &cf.header);
@@ -179,14 +222,20 @@ static int fga_run(VTex *vt, VTex *out, int reset) {
     struct ffxDispatchDescFrameGeneration d; memset(&d, 0, sizeof d);
     rc_flush();
     d.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION; d.commandList = R.cmd;
-    vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(out, VK_IMAGE_LAYOUT_GENERAL); vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    /* An sRGB window texture: AMD reads the frame through sRGB views (linear values) and writes its picture in those LINEAR
+     * values, not encoded (its own swapchain copies the picture out through an sRGB target): 3.1.6 on an Intel Arc gave
+     * exactly the linear values of the frame, far too dark. So it writes into G.lin, an image made UNORM, and a blit from
+     * there into the sRGB `out` encodes them. */
+    VTex *dst = G.lin.vt ? G.lin.vt : out;
+    vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(dst, VK_IMAGE_LAYOUT_GENERAL); vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     d.presentColor = fsr4_res(vt, FFX_API_RESOURCE_STATE_COMPUTE_READ, &bad); d.presentColor.description.usage &= ~(uint32_t)FFX_API_RESOURCE_USAGE_UAV;
-    d.outputs[0] = fsr4_res(out, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, &bad); d.outputs[0].description.usage |= FFX_API_RESOURCE_USAGE_RENDERTARGET;
+    d.outputs[0] = fsr4_res(dst, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, &bad); d.outputs[0].description.usage |= FFX_API_RESOURCE_USAGE_RENDERTARGET;
     d.numGeneratedFrames = 1; d.reset = reset != 0; d.backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB; d.minMaxLuminance[1] = 200.0f;
     d.generationRect.width = vt->w; d.generationRect.height = vt->h; d.frameID = G.id;
     ffxReturnCode_t r = bad ? FFX_API_RETURN_ERROR_PARAMETER : A4.dispatch(&GA.c, &d.header);
     R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;
     if (r != FFX_API_RETURN_OK) { fga_off("AMD's frame generation pass failed", r); return 0; }
+    if (dst != out) fg_blit(dst, out);
     return 1;
 }
 static void fga_shutdown(void) { if (GA.c) A4.destroy(&GA.c, NULL); memset(&GA, 0, sizeof GA); }
@@ -325,8 +374,8 @@ static void fg_arm(void) {
 /* vk_present2, render thread, before the swapchain part: the picture to show BEFORE the frame `vt` (the game's window
  * texture `t`), or NULL: frame generation off, no scene in this frame, or the generator could not. */
 static void fg_free(void) {                        /* the pictures of the last window size (their views go with them) */
-    vt_garbage(G.out.vt); vt_garbage(G.hud.vt); if (G.bb.vt) vt_garbage(G.bb.vt);
-    memset(&G.out, 0, sizeof G.out); memset(&G.hud, 0, sizeof G.hud); memset(&G.bb, 0, sizeof G.bb);
+    vt_garbage(G.out.vt); vt_garbage(G.hud.vt); if (G.bb.vt) vt_garbage(G.bb.vt); if (G.lin.vt) vt_garbage(G.lin.vt);
+    memset(&G.out, 0, sizeof G.out); memset(&G.hud, 0, sizeof G.hud); memset(&G.bb, 0, sizeof G.bb); memset(&G.lin, 0, sizeof G.lin);
     G.out_u = G.hud_u = G.bb_u = VK_NULL_HANDLE; G.ufmt = 0;
 }
 static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
@@ -357,6 +406,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
             G.hud.vt->storage &= 1; G.bb.vt->storage &= 1;
         }
         G.out.vt->storage &= 1;                     /* (VTex.storage as fsr4_res reads it: made with storage usage) */
+        if (uf && fmt_supported(uf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { fsr_img(&G.lin, uf, vt->w, vt->h, 1, 3); G.lin.vt->layout = VK_IMAGE_LAYOUT_GENERAL; G.lin.vt->storage &= 1; }
         G.w = vt->w; G.h = vt->h; G.fmt = vt->fmt; G.last = 0;
         printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }
