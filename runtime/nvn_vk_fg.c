@@ -393,7 +393,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
     /* A present mode that waits for the display (vsync = on, or mailbox where the driver lacks it: Intel Arc B390) on a
      * display of 90 Hz and more: the game is released at half the refresh at most (display.c), two presents each. Below 90 Hz
      * that would be under 45 game frames a second: frame generation stands aside there as before. */
-    int cap = mode && fifo && hz >= 90.0 ? (int)(hz / 2.0 + 0.5) : 0, paced = display_fg_cap(cap);
+    int cap = mode && fifo && hz >= 90.0 && (mode == FG_TEST || gfx_options()->upscaler) ? (int)(hz / 2.0 + 0.5) : 0, paced = display_fg_cap(cap);      /* (upscaler = off: no generation below, no cap) */
     if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } return NULL; }
     if (G.w != vt->w || G.h != vt->h || G.fmt != vt->fmt || !G.out.vt) {
         if (G.out.vt) fg_free();

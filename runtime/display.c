@@ -264,15 +264,15 @@ static void pace_options(void) {
 void display_vsync_apply(void) { g_pace_want = -1; pace_options(); if (!g_pace_want) InterlockedExchange(&g_lock_k, 0); }
 /* vsync thread, once the refresh is measured: lock or not */
 static int pace_try_lock(void) {
-    double hz = (double)g_freq.QuadPart / g_vb_period, r = (double)g_pace_hz;      /* [Recomps#1] r: 60, or frame_rate above 60 */
+    double hz = (double)g_freq.QuadPart / g_vb_period, r = (double)g_pace_base;    /* [Recomps#1] r: 60, or frame_rate above 60 (not frame generation's cap: the lock outlives it, which only raises k, see the vsync thread) */
     int k = (int)(hz / r + 0.5);
     double per = k ? hz / k : 0, off = k ? (per - r) / r : 1;
     if (k >= 1 && k <= 8 && off > -0.011 && off < 0.011) {
         printf("display: DISPLAY LOCK: %.3f Hz = %d refresh%s per game frame: the game runs at %.3f frames per second (%+.2f %% against %d), tick %.0f %% of a refresh after every %s vblank%c", hz, k, k > 1 ? "es" : "", per, off * 100.0,
-               g_pace_hz, g_lock_phase * 100.0, k == 1 ? "" : k == 2 ? "second" : "k-th", 10);
+               g_pace_base, g_lock_phase * 100.0, k == 1 ? "" : k == 2 ? "second" : "k-th", 10);
         return k;
     }
-    printf("display: %.3f Hz is not k x %d Hz within 1.1 %%: our own %d.000 Hz clock paces the game (a frame is on screen %.2f refreshes on average: they cannot all be equal)%c", hz, g_pace_hz, g_pace_hz, hz / r, 10);
+    printf("display: %.3f Hz is not k x %d Hz within 1.1 %%: our own %d.000 Hz clock paces the game (a frame is on screen %.2f refreshes on average: they cannot all be equal)%c", hz, g_pace_base, g_pace_hz, hz / r, 10);
     return 0;
 }
 
@@ -835,7 +835,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
             }
             if (g_pace_want && !lock_tried && g_vb_state == -1) { lock_tried = 1; printf("display: no vblank source: our own %d Hz clock%c", g_pace_hz, 10); }
             if (g_lock_k) {
-                LONG64 k = g_lock_k, vb_target, vc, vq;
+                LONG64 k0 = g_lock_k, k = k0, vb_target, vc, vq;      /* k0: the lock's own (against frame_rate), k: with frame generation's cap */
                 if (g_pace_hz < g_pace_base && g_vb_period > 0) {      /* frame generation's cap: as many refreshes a game frame as the cap allows */
                     LONG64 kc = (LONG64)((double)g_freq.QuadPart / g_vb_period / (double)g_pace_hz + 0.5);
                     if (kc > k) k = kc;
@@ -853,7 +853,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
                     t0.QuadPart = now.QuadPart - n * g_freq.QuadPart / g_pace_hz;
                     /* finding 122: not for the rest of the run (a player's RX 560 lost it once, 1,200 frames in, and ran 59.79 Hz
                      * against our 60.000 Hz clock from there): it is taken again after a second of regular vblanks */
-                    relock_k = (LONG)k; relock_vb = vc; relock_t = now;
+                    relock_k = (LONG)k0; relock_vb = vc; relock_t = now;
                     dr_t.QuadPart = 0;                                             /* finding 125: a new 5 s window once locked again */
                     if (InterlockedIncrement64(&g_lock_drops) <= 20)
                         printf("display: no vblank for 100 ms: display lock off, our own %d Hz clock goes on until the vblanks are regular again%c", g_pace_hz, 10);
@@ -878,7 +878,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
                     } else if (out) {
                         LONG64 d = InterlockedIncrement64(&g_drift_drops);
                         InterlockedExchange(&g_lock_k, 0);
-                        drift_k = d < 3 ? (LONG)k : 0;
+                        drift_k = d < 3 ? (LONG)k0 : 0;
                         dr_vb = g_vb_count; dr_vt = now; dr_t.QuadPart = 0;
                         printf("display: the game ran at %.3f frames per second under the display lock over the last 5 s (%+.2f %% against %d; refresh %.3f Hz at the lock, %.3f now): not within 1.1 %% (a variable refresh rate?): our own %d.000 Hz clock paces the game %s%c",
                                fps, off * 100.0, g_pace_hz, lock_hz, (double)g_freq.QuadPart / g_vb_period, g_pace_hz, drift_k ? "until the vblanks come at the lock's rate again" : "for the rest of the run (3 drops)", 10);
