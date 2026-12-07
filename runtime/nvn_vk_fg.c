@@ -31,6 +31,7 @@
 enum { FG_OFF, FG_FSR, FG_DLSS, FG_TEST };
 void nvn_front_post_fg_flush(void);                /* nvn_gl.c */
 double display_refresh_hz(void);                   /* display.c */
+void display_fg_picture(void);                     /* display.c: one generated picture sent to the window (the overlay) */
 static struct {
     FImg out, hud; int w, h; VkFormat fmt;         /* the generated picture, and the frame without its HUD (fg_draw): the window texture's size and format */
     FImg bb; VkImageView out_u, hud_u, bb_u; VkFormat ufmt;      /* an sRGB window texture (no storage): bb its copy, and the UNORM views DLSS frame generation reads and writes (ufmt; 0: none needed) */
@@ -302,6 +303,7 @@ static void fg_arm(void) {
     EnterCriticalSection(&G.lock); G.due = tk() + G.half; G.armed = 1; LeaveCriticalSection(&G.lock);
     WakeConditionVariable(&G.cv);
     G.shown++;
+    display_fg_picture();                           /* display.c: the overlay's on-screen rate */
 }
 /* vk_present2, render thread, before the swapchain part: the picture to show BEFORE the frame `vt` (the game's window
  * texture `t`), or NULL: frame generation off, no scene in this frame, or the generator could not. */

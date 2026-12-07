@@ -121,22 +121,32 @@ static void pcore_init(void) {
     GetSystemCpuSetInformation(NULL, 0, &len, GetCurrentProcess(), 0);
     uint8_t *buf = len ? malloc(len) : NULL;
     if (!buf || !GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)buf, len, &len, GetCurrentProcess(), 0)) { free(buf); return; }
-    int ncpu = 0, nslow = 0;
-    for (int pass = 0; pass < 2; pass++)
+    /* Few performance cores (Intel Arc G3 Extreme, a handheld's: 2 performance + 8 efficiency cores beside them + 4 low
+     * power ones on their own cache): the frame's three threads on two cores were slower than left to the system (the
+     * Prologue's lobby at 4K on an RTX 5070 Ti, 2026-12-05: 31 fps against 36; the render thread alone takes 24 ms). With
+     * fewer than 4 performance processors the set also takes the efficiency cores on the same last-level cache; the
+     * low-power island (another cache) stays out. */
+    int ncpu = 0, nslow = 0, nwide = 0;
+    uint8_t llc[256] = {0};                        /* last-level caches the performance class sits on */
+    for (int pass = 0; pass < 3; pass++)
         for (ULONG at = 0; at + sizeof(SYSTEM_CPU_SET_INFORMATION) <= len; ) {
             PSYSTEM_CPU_SET_INFORMATION s = (PSYSTEM_CPU_SET_INFORMATION)(buf + at);
             if (!s->Size) break;
             if (s->Type == CpuSetInformation) {
-                if (!pass) { if (s->CpuSet.EfficiencyClass > g_class_max) g_class_max = s->CpuSet.EfficiencyClass; g_cpu_class[s->CpuSet.LogicalProcessorIndex] = s->CpuSet.EfficiencyClass; ncpu++; }
-                else if (s->CpuSet.EfficiencyClass == g_class_max) { if (g_pc_n < 128) g_pc_ids[g_pc_n++] = s->CpuSet.Id; }
-                else nslow++;
+                if (pass == 0) { if (s->CpuSet.EfficiencyClass > g_class_max) g_class_max = s->CpuSet.EfficiencyClass; g_cpu_class[s->CpuSet.LogicalProcessorIndex] = s->CpuSet.EfficiencyClass; ncpu++; }
+                else if (pass == 1) {
+                    if (s->CpuSet.EfficiencyClass == g_class_max) { if (g_pc_n < 128) g_pc_ids[g_pc_n++] = s->CpuSet.Id; llc[s->CpuSet.LastLevelCacheIndex] = 1; }
+                    else nslow++;
+                } else if (g_pc_n - nwide < 4 && s->CpuSet.EfficiencyClass < g_class_max && llc[s->CpuSet.LastLevelCacheIndex] && g_pc_n < 128) { g_pc_ids[g_pc_n++] = s->CpuSet.Id; nwide++; }
             }
             at += s->Size;
         }
     free(buf);
     if (!nslow) { g_pc_n = 0; printf("display: CPU: %d logical processors of one class: nothing to choose%c", ncpu, 10); return; }
-    printf("display: CPU: %d logical processors, %d of the performance class, %d of an efficiency class: %s%c", ncpu, g_pc_n, nslow,
-           g_pc_on ? "the game's main thread, the render thread and the refresh clock run on the performance class only; the process asks not to be throttled (HL_PCORES=0: left to the system)" : "left to the system (HL_PCORES=0)", 10);
+    printf("display: CPU: %d logical processors, %d of the performance class, %d of an efficiency class: %s%s%c", ncpu, g_pc_n - nwide, nslow,
+           g_pc_on ? "the game's main thread, the render thread and the refresh clock run on the performance class only; the process asks not to be throttled (HL_PCORES=0: left to the system)" : "left to the system (HL_PCORES=0)",
+           g_pc_on && nwide ? "; too few performance processors: also the efficiency cores on their cache" : "", 10);
+    if (nwide) printf("display: CPU: the frame's threads may run on %d processors (%d of them efficiency cores on the performance cores' cache)%c", g_pc_n, nwide, 10);
     if (g_pc_on) {
         PROCESS_POWER_THROTTLING_STATE st;
         memset(&st, 0, sizeof st);
@@ -1004,7 +1014,19 @@ static void clock_stat(LONG64 n, LARGE_INTEGER now) {
         (long long)(g_cs_hist[0] - h_last[0]), (long long)(g_cs_hist[1] - h_last[1]), (long long)(g_cs_hist[2] - h_last[2]), (long long)(g_cs_hist[3] - h_last[3]), (long long)(late - late_last), 10);
     t_last = now; sig_last = sig; late_last = late; steps_last = g_cs_steps; memcpy(h_last, g_cs_hist, sizeof h_last);
 }
-void pcmenu_perf(int fps, double ms);                      /* pcmenu.c: the performance overlay's numbers */
+void pcmenu_perf(int fps, double ms, int fg);              /* pcmenu.c: the performance overlay's numbers */
+/* Frame generation's pictures (nvn_vk_fg.c, render thread, one per generated picture sent to the window). The game's
+ * frames above count the game's presents only, so with frame generation on the overlay showed the game's rate and the
+ * same number as with it off; it now also shows what reaches the screen: the game's frames plus these. */
+static volatile LONG g_fg_pics;
+void display_fg_picture(void) { InterlockedIncrement(&g_fg_pics); }
+static void perf_second(LONG64 frames, double ms) {        /* once a second: the overlay, its log line */
+    int fg = (int)InterlockedExchange(&g_fg_pics, 0);
+    if (!gfx_options()->overlay || !frames) return;
+    if (fg) printf("frame-time: %.2f ms per frame over the last second (%lld frames; on screen with frame generation %lld)\n", ms, (long long)frames, (long long)frames + fg);
+    else printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", ms, (long long)frames);
+    pcmenu_perf((int)frames, ms, fg);
+}
 /* New pacing, part 1 (nvnQueuePresentTexture, after the frame is in the window): decides the refresh that shows it. */
 static void frame_queued(void) {
     static LARGE_INTEGER second_start;
@@ -1042,8 +1064,7 @@ static void frame_queued(void) {
                                (double)(now.QuadPart - second_start.QuadPart) / (double)g_freq.QuadPart, (double)second_frames * (double)g_freq.QuadPart / (double)(now.QuadPart - second_start.QuadPart), 10);
         if (gfx_options()->overlay && second_frames) {       /* track O: frame_time_overlay = on */
             double ms = (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames;
-            printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", ms, (long long)second_frames);
-            pcmenu_perf((int)second_frames, ms);
+            perf_second(second_frames, ms);
             snprintf(title, sizeof title, "%s - frame %lld - %lld fps - %.2f ms per frame%s", g_title, (long long)n, (long long)second_frames, ms, display_title_note);
         } else
         snprintf(title, sizeof title, "%s - frame %lld - %lld fps%s", g_title, (long long)n, (long long)second_frames, display_title_note);
@@ -1455,8 +1476,7 @@ void display_pace(void) {
     } else if (-left > frame_ticks) next.QuadPart = now.QuadPart - frame_ticks;
     if ((now.QuadPart - second_start.QuadPart) >= g_freq.QuadPart) {
         char title[160];
-        if (gfx_options()->overlay && second_frames) pcmenu_perf((int)second_frames, (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames);
-        if (gfx_options()->overlay && second_frames) printf("frame-time: %.2f ms per frame over the last second (%lld frames)\n", (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames, (long long)second_frames);
+        perf_second(second_frames, second_frames ? (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames : 0.0);
         if (gfx_options()->overlay && second_frames) snprintf(title, sizeof title, "%s - frame %lld - %lld fps - %.2f ms per frame", g_title, (long long)n, (long long)second_frames, (double)(now.QuadPart - second_start.QuadPart) * 1000.0 / (double)g_freq.QuadPart / (double)second_frames);
         else
         snprintf(title, sizeof title, "%s - frame %lld - %lld fps", g_title, (long long)n, (long long)second_frames);
