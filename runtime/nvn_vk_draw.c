@@ -3259,7 +3259,7 @@ static void set_dynamic_state(void) {
     if (sw > R.pass_w - sx) sw = R.pass_w - sx; if (sh > R.pass_h - sy) sh = R.pass_h - sy;
     n.sc.offset.x = sx; n.sc.offset.y = sy; n.sc.extent.width = (uint32_t)(sw > 0 ? sw : 0); n.sc.extent.height = (uint32_t)(sh > 0 ? sh : 0);
     if (g_filter_draw) { float k = rs_xstretch(); n.vp.x -= n.vp.width * (k - 1.0f) * 0.5f; n.vp.width *= k; }      /* [witchtime] the screen filter (stage_fnv) */
-    if (g_hud_mid_draw) { float k = 1.0f / rs_xstretch(); n.vp.x -= n.vp.width * (k - 1.0f) * 0.5f; n.vp.width *= k; }      /* [lm3] the Virtual Boo's flat texts */
+    if (g_hud_mid_draw) { float k = 1.0f / rs_pic_xstretch(); n.vp.x -= n.vp.width * (k - 1.0f) * 0.5f; n.vp.width *= k; }      /* [lm3] the Virtual Boo's flat texts: narrower (wider than 16:9) or wider (narrower than 16:9) */
     if (g_movie_draw && R.pass_w > 0 && R.pass_h > 0) {      /* [witchtime] the movie in a centred 16:9 box (resolve_sampler) */
         int bw = R.pass_w, bh = R.pass_h;
         if ((double)R.pass_w * 9 > (double)R.pass_h * 16) bw = (int)((double)R.pass_h * 16 / 9 + 0.5); else bh = (int)((double)R.pass_w * 9 / 16 + 0.5);
@@ -5398,10 +5398,13 @@ static int draw_prepare(unsigned prim) {
     {   /* [lm3] aspect_ratio wider than 16:9: the Virtual Boo's menu is 3D and draws itself in the middle 16:9 (a 3D matrix
          * of the UI's vertex stage, into its own RGBA16F image), but its red shadow texts are flat HUD draws, which fill the
          * screen's width: they landed beside their buttons. In a frame with that 3D menu, the flat ones go to the middle too.
-         * shortcut: any 3D UI drawn into an RGBA16F image counts as the Virtual Boo; tell them apart if another screen moves. */
+         * shortcut: any 3D UI drawn into an RGBA16F image counts as the Virtual Boo; tell them apart if another screen moves.
+         * Narrower than 16:9 (16:10, a 1920x1200 laptop screen): the 3D menu is drawn for that shape into the 16:9 window
+         * texture, so it spreads past the middle 16:9 (x 1.11), and the flat texts stayed 16:9 beside it ("MapMap" in the
+         * pause menu); they are spread by as much (rs_pic_xstretch: the same factor as rs_xstretch when wider). */
         static long long vboo_frame = -1;
         int m = 0;
-        if (rs_xstretch() != 1.0f && R.ncol > 0 && R.col[0].tex && R.ubo[0][0].addr && R.ubo[0][0].size >= 0x40 && stage_fnv(&R.prog[0]->st[0]) == UI_VS_FNV) {
+        if (rs_pic_xstretch() != 1.0f && R.ncol > 0 && R.col[0].tex && R.ubo[0][0].addr && R.ubo[0][0].size >= 0x40 && stage_fnv(&R.prog[0]->st[0]) == UI_VS_FNV) {
             const float *c = (const float *)P(R.ubo[0][0].addr);
             int offscreen = R.col[0].tex->b.format == 0x3f;
             if (c[11] == -1.0f) { if (offscreen) vboo_frame = nvn_front_frame_next(); }
