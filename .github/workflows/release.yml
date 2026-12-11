@@ -521,7 +521,7 @@ jobs:
         shell: bash
         run: |
           name="${{ steps.version.outputs.name }}"
-          (cd dist && unzip -q "$name.zip")
+          (cd dist && /c/Windows/System32/tar.exe -xf "$name.zip")  # Windows' own bsdtar: Git Bash's unzip is gone from newer runner images
           p="$PWD/dist/$name"
           mkdir -p "$p/tools/hlbuild" && cp -r tools/hlbuild/testdata "$p/tools/hlbuild/"  # the smoke test's stand-in modules, not shipped
           "$p/build/hlbuild.exe" smoke --repo "$p" --prebuilt "$p/prebuilt" --lib "$p/build/SDL3.dll"

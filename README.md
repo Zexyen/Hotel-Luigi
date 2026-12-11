@@ -44,7 +44,9 @@ menu):
 
 ## What you dump from your own console
 
-You need either your console's packages and keys:
+The simplest is a `.nup` of your copy, made with [NUP](https://github.com/a55uka/nup): it is unencrypted, so no keys are needed, and it can hold the 1.4.0 update too (or give the update as a second `.nup`: `--dump game.nup --update update.nup`).
+
+Or your console's packages and keys:
 
 ```text
 game.xci or game.nsp     the base game (1.0.0 is fine; merged base + 1.4.0 packages work too)

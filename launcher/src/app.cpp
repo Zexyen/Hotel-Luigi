@@ -626,6 +626,7 @@ void App::bind_model()
 	c.Bind("update_file", &update_file);
 	c.Bind("keys_file", &keys_file);
 	c.Bind("is_package", &is_package);
+	c.Bind("is_nup", &is_nup);
 	c.Bind("checking", &checking);
 	c.Bind("verified", &verified);
 	c.Bind("move_dump", &move_dump);
@@ -1669,20 +1670,32 @@ void App::remove_textures()
 }
 
 // ---------------------------------------------------------------------------------------------------- work
-// a package as the dump: the game's .xci or .nsp itself, which hlbuild unpacks with the player's keys
-static bool package_path(const std::string& path)
+static std::string extension(const std::string& path)
 {
 	std::string ext = path.size() < 4 ? "" : path.substr(path.size() - 4);
 	for (char& ch : ext)
 		ch = char(std::tolower(static_cast<unsigned char>(ch)));
-	return ext == ".xci" || ext == ".nsp";
+	return ext;
+}
+
+// a .nup as the dump: unencrypted, so hlbuild unpacks it without keys (its update in it, or in a second .nup)
+static bool nup_path(const std::string& path)
+{
+	return extension(path) == ".nup";
+}
+
+// a package as the dump: the game's .nup, or its .xci or .nsp, which hlbuild unpacks with the player's keys
+static bool package_path(const std::string& path)
+{
+	const std::string ext = extension(path);
+	return ext == ".nup" || ext == ".xci" || ext == ".nsp";
 }
 
 // what: "folder" the dump folder, "game" a package in its place, "update" and "keys" the package's two other files
 void App::browse(const std::string& what)
 {
-	static const SDL_DialogFileFilter game[] = {{"Switch game (.xci, .nsp)", "xci;nsp"}, {"All files", "*"}};
-	static const SDL_DialogFileFilter update[] = {{"Update (.nsp)", "nsp"}, {"All files", "*"}};
+	static const SDL_DialogFileFilter game[] = {{"Switch game (.nup, .xci, .nsp)", "nup;xci;nsp"}, {"All files", "*"}};
+	static const SDL_DialogFileFilter update[] = {{"Update (.nup, .nsp)", "nup;nsp"}, {"All files", "*"}};
 	static const SDL_DialogFileFilter keys[] = {{"Console keys (prod.keys)", "keys"}, {"All files", "*"}};
 	struct Ask { App* app; std::string what; };
 	const SDL_DialogFileCallback got = [](void* user, const char* const* list, int) {
@@ -1712,7 +1725,7 @@ std::vector<std::string> App::dump_args() const
 	{
 		if (!update_file.empty())
 			args.insert(args.end(), {"--update", update_file});
-		if (!keys_file.empty())
+		if (!keys_file.empty() && !nup_path(dump))
 			args.insert(args.end(), {"--keys", keys_file});
 	}
 	return args;
@@ -1729,7 +1742,7 @@ void App::check_dump()
 		}
 		return;
 	}
-	if (package_path(dump) && keys_file.empty())
+	if (package_path(dump) && !nup_path(dump) && keys_file.empty())
 	{
 		checks = {{"Choose your prod.keys first: a game file is read with your console's keys", "", "fail"}};
 		model.DirtyVariable("checks");
@@ -1809,6 +1822,12 @@ void App::tick()
 	{
 		is_package = !is_package;
 		model.DirtyVariable("is_package");
+		dirty = true;
+	}
+	if (nup_path(dump) != is_nup)                   // a .nup needs no keys: their row goes
+	{
+		is_nup = !is_nup;
+		model.DirtyVariable("is_nup");
 		dirty = true;
 	}
 	{
