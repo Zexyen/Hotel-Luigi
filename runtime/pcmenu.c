@@ -816,7 +816,10 @@ void pcmenu_debug_list(const char *title, const char *const *rows, int n, int se
     }
     if (d.on && !g_f_ui.data && !fonts_init()) d.on = 0;
     if (memcmp(&d, &g_dbg, sizeof d)) { g_dbg = d; g_ver++; }
+    int on = d.on;
     ReleaseSRWLockExclusive(&g_lock);
+    /* #197: a game that waits for the controller applet presents nothing, so the list had no present to ride on: the job shows it then */
+    if (on && !InterlockedExchange(&g_job, 1) && !nvn_front_post_pcmenu()) InterlockedExchange(&g_job, 0);
 }
 static void draw_debug(int W, int H) {
     float s = scale_of(W, H), px = 17 * s;

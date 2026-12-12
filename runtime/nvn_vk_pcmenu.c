@@ -291,6 +291,13 @@ void nvn_vk_pcmenu_job(void *arg) {
     (void)arg;
     if (!V.alive) return;
     int work = pcmenu_take_work();
+    /* #197: a debug list (kind 2) normally rides on the game's presents; when none reached the window for half a second (LM3's
+     * story co-op waits in the controller applet without presenting) the last picture is presented again with the list */
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    static LONG64 held = -1;                       /* the game's frame count at the stall: these presents move g_wd_beat too, so the stall lasts until the game presents again */
+    if (pcmenu_kind() == 2 && g_wd_beat && (tk() - g_wd_beat) * 2 > fq.QuadPart) held = g_vk_frames;
+    int stalled = pcmenu_kind() == 2 && held == g_vk_frames;
+    if (pcmenu_kind() == 2 && !work && !stalled) return;
     if (work || g_pcm_shot.pending) cmd_wait_all();
     pcm_shot_write();
     if (work & 1) {      /* anisotropic filtering, texture_lod_bias: new samplers from now on; the old ones may still be named by cached descriptor sets */
@@ -303,7 +310,7 @@ void nvn_vk_pcmenu_job(void *arg) {
     if (work & 2) { present_mode_pick(); if (V.swapchain) swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
     if (work & 4) rs_apply();
     pcm_upload(!work && !g_pcm_shot.pending);
-    if (g_pcm_last.win && pcmenu_is_open()) vk_present2(&g_pcm_last, 1);      /* (the hint alone rides on the game's presents) */
+    if (g_pcm_last.win && (pcmenu_is_open() || stalled)) vk_present2(&g_pcm_last, 1);      /* (the hint alone rides on the game's presents) */
 }
 /* the panel's pixels into the staging buffer when they changed (render thread; also the first-start screen, prep_first_hold) */
 static void pcm_upload(int wait) {
