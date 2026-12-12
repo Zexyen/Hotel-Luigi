@@ -1313,8 +1313,9 @@ static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     memset(&r, 0, sizeof r);
     r.magic = PIPEREC_MAGIC; r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
-    FILE *fp = fopen(vkc_file("pipes.bin"), "ab");
-    if (fp) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
+    static FILE *fp;                               /* #186: kept open: this runs inside a draw, and an open + close per record held the render thread for 0.3 to 2.4 s on a PC where closing a written file is slow */
+    if (!fp) fp = fopen(vkc_file("pipes.bin"), "ab");
+    if (fp) { fwrite(&r, 1, sizeof r, fp); fflush(fp); }
 }
 
 /* ---- prediction: pass signatures seen so far, and the stage pairs the game handed over */
