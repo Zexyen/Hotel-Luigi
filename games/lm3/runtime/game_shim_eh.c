@@ -89,6 +89,38 @@ void h_tt_update(Ctx *c) {
     ss_timer_hold(t, before, dt, &carry, rules ? (uint32_t *)(uintptr_t)(rules + 0x2c) : NULL);
 }
 
+/* graphics.ini scarescraper_traps = off (#188; lm3_imports.c hands it over each pad read): in a ScareScraper run with
+ * one player on this PC, a trap lets go at once. The trick door, pull trap and searchable trap all wait out a release
+ * time from main+0x3a65d0 (script native 3240; 15 .. 45 s at random with one console, longer with more) and a wait of
+ * 0 s fires at once. The mimic chest holds its victim in state 7 until the struggle is won; native 4199
+ * (main+0x207920, the chew loop's "spit now?") answers once it has left state 7, so we first take it the game's own
+ * struggle-won way, SetState(comp, 8, 1) (main+0x201600, as at main+0x204f88). Players on this PC are the controller
+ * count the game keeps at *(main+0x1c69740) + 0x48 (1 .. 8, set from the controller applet's answer); two or more on
+ * one PC keep the traps, so a teammate frees you as usual. Grab animations still play. */
+__declspec(dllexport) volatile int game_ss_traps_off;
+static int ss_solo_traps_off(void) {
+    uint64_t mode = *(const uint64_t *)(uintptr_t)0x7101c69740ULL;
+    return game_ss_traps_off && *(const uint64_t *)(uintptr_t)0x7101c69c60ULL /* ScareScraper floor manager */
+        && mode && *(const uint32_t *)(uintptr_t)(mode + 0x48) <= 1;
+}
+void f_71003a65d0(Ctx *c);
+void h_trap_release_secs(Ctx *c) {
+    if (ss_solo_traps_off()) { vzero(&c->v[0]); return; }
+    f_71003a65d0(c);
+}
+void f_7100207920(Ctx *c);
+void f_7100201600(Ctx *c);
+void h_mimic_spit(Ctx *c) {
+    uint64_t comp = c->x[0];
+    if (comp && ss_solo_traps_off() && *(const uint32_t *)(uintptr_t)(comp + 0x10) == 3 /* mimic */
+        && *(const uint32_t *)(uintptr_t)(comp + 0x228) == 7) {
+        c->x[1] = 8; c->x[2] = 1;
+        f_7100201600(c);
+        c->x[0] = comp;
+    }
+    f_7100207920(c);
+}
+
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
 __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
