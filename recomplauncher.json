@@ -449,6 +449,15 @@
       "defaults": { "language": "auto" }
     },
     {
+      "id": "scarescraper_timer", "label": "ScareScraper timer", "group": "General",
+      "help": "Off stops the floor clock in ScareScraper, for a run without time pressure. A floor still ends when its goal is met.",
+      "choices": [
+        { "label": "On", "set": { "scarescraper_timer": "on" } },
+        { "label": "Off", "set": { "scarescraper_timer": "off" } }
+      ],
+      "defaults": { "scarescraper_timer": "on" }
+    },
+    {
       "id": "audio_output", "label": "Audio output", "group": "General",
       "help": "5.1 surround sends the game's own 5.1 mix to a 5.1 or 7.1 output. Stereo lets the game mix down to two channels.",
       "choices": [

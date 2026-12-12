@@ -4,6 +4,7 @@
  * (nncxxrt.c), so an exe works with either kind of DLL. */
 #include "game_shim.c"
 #include <stdlib.h>
+#include "ss_timer.h"
 
 typedef struct { uint64_t lp; void (*fn)(Ctx *, uint64_t); } NroResume;
 extern const NroResume resume_table_main[];
@@ -61,6 +62,32 @@ static int hud_hidden(Ctx *c) {
 }
 void h_hud_state_a(Ctx *c) { game_hud_obj = c->x[0]; if (!hud_hidden(c)) f_71000cf8f0(c); }
 void h_hud_state_b(Ctx *c) { if (!hud_hidden(c)) f_71000cf9d0(c); }
+
+/* graphics.ini scarescraper_timer = off (#188; lm3_imports.c hands it over each pad read): the ScareScraper floor clock
+ * stands still. The ScareScraper ("TeamTerror") manager S = *(main+0x1c69c60), one per floor, keeps the floor's time left
+ * as a float at S+0xf4 (300 s, 120 s or 600 s by floor type, tables main+0x14810b0 / +0x14810e0). Its per-frame update
+ * (main+0x6a6f90, S in x0, dt in s0; one caller) counts it down while the floor runs, only on the session's host, as
+ * max(t - dt, 0), and copies ceil(t) to the whole seconds of cogNetGameRules (*(S+0x40), +0x28) when they change: that
+ * moves the HUD clock, the 30 / 10 s warnings and, at 0, time-up. Here t starts the update on a whole second and gets
+ * back what the countdown took, so the whole seconds never change. A clock picked up adds time only up to the start value
+ * (the cap table equals the start table), and on the 300 s and 600 s floors none drop while 240 s or more are left, so
+ * with the clock held they don't matter. The seconds the game would have counted go on to the floor's elapsed seconds (rules+0x2c), which time the
+ * floor's scheduled events, as the game adds them at main+0x6a7468. Hotel Luigi has no play between machines, so
+ * everyone in the run is on this PC. */
+__declspec(dllexport) volatile int game_ss_timer_off;
+void f_71006a6f90(Ctx *c);
+void h_tt_update(Ctx *c) {
+    static uint64_t last;
+    static float carry;
+    uint64_t s = c->x[0];
+    float dt = c->v[0].f[0], *t = (float *)(uintptr_t)(s + 0xf4);
+    if (s != last) { last = s; carry = 0.0f; }
+    if (!game_ss_timer_off || !s) { f_71006a6f90(c); return; }
+    float before = *t = ceilf(*t);
+    f_71006a6f90(c);
+    uint64_t rules = *(uint64_t *)(uintptr_t)(s + 0x40);
+    ss_timer_hold(t, before, dt, &carry, rules ? (uint32_t *)(uintptr_t)(rules + 0x2c) : NULL);
+}
 
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
