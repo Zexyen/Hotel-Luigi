@@ -41,6 +41,13 @@
     "keeps_copy": true,
     "options": [
       {
+        "id": "accept_modified",
+        "label": "Use a modified dump",
+        "note": "Builds from a dump that differs from the supported 1.4.0 one (modded or repacked files) instead of stopping at the check. At your own risk: such a dump is unsupported.",
+        "default": false,
+        "args": ["--accept-modified"]
+      },
+      {
         "id": "dlss_files",
         "label": "NVIDIA DLSS",
         "note": "Downloads NVIDIA's DLSS files from NVIDIA's GitHub during the build, so Upscaling can use DLSS on an RTX card. They stay on this PC: never share the game folder with them.",
