@@ -62,6 +62,7 @@ void mp_apply_options(void);                   /* live reload when graphics.ini 
 int  mp_is_active(void);                       /* 1 when Steam (connected) or LAN transport is running */
 int  mp_active_mode(void);                     /* MP_MODE_OFF | MP_MODE_STEAM | MP_MODE_LAN */
 int  mp_steam_ready(void);                     /* 1 when Steamworks DLL is loaded & initialized */
+int  mp_steam_persona_name(char *buf, size_t cap); /* 1 and writes UTF-8 Steam display name when available */
 
 /* ---- Callback invoked when LDN NetworkInfo / state changes asynchronously ---- */
 typedef void (*MpLdnNotifyFn)(int new_state, int disconnect_reason, const uint8_t *net_info, const uint8_t *net_cfg);

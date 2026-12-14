@@ -15,7 +15,7 @@ On Nintendo Switch, ScareScraper Local Wireless supports up to **4 consoles (8 p
   - Defaults to Steam AppID **480 (Spacewar)**, configurable via `steam_appid` in `config/graphics.ini` or `HL_STEAM_APPID`.
   - Uses `ISteamMatchmaking` lobbies filtered by `hl_game = lm3_140` (so Hotel-Luigi rooms never mix with other Spacewar lobbies) and stores a compact Base64 snapshot of `nn::ldn::NetworkInfo` + `AdvertiseData` in lobby metadata.
   - Routes `nn::ldn` control packets (join handshake, passphrase validation, `NodeInfo` table updates, `AdvertiseData` sync, reject/kick, heartbeats) on `ISteamNetworkingMessages` channel 0 (reliable) and PIA virtual-LAN UDP packets (`10.114.0.0/16`) on channel 1 (unreliable, no-Nagle) over Valve's SDR relay — **no port forwarding required**.
-  - Supports Steam Rich Presence (`+connect_lobby`), native Steam Friends **Invite Friends** overlay, **Join Game** requests (`GameLobbyJoinRequested_t`), and shareable `HL-XXXXXXXX` lobby codes.
+  - Supports Steam Rich Presence (`+connect_lobby`), native Steam Friends **Invite Friends** overlay, **Join Game** requests (`GameLobbyJoinRequested_t`), shareable `HL-XXXXXXXX` lobby codes, and automatically uses your Steam display name (`ISteamFriends::GetPersonaName`) as your in-game username (`HL_NICKNAME` still overrides it).
 - **LAN / Localhost transport (`multiplayer = lan`):**
   - Discovers hosts via UDP broadcast (`255.255.255.255:<lan_port>`, default `39876`) and localhost port range (`127.0.0.1:39876..39883`) so multiple instances on the same PC or local network find each other automatically.
   - Supports direct IP connections (`lan_host = ip[:port]`, `HL_LAN_HOST`, or pasting `ip:port` in the F1 Multiplayer menu) for VPNs such as Tailscale or ZeroTier.

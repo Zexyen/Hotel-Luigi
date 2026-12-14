@@ -333,6 +333,8 @@ static void test_two_process_lan_session(void) {
 
 int main(void) {
     printf("mp_net standalone test\n");
+    char pn[64] = "sentinel";
+    assert(!mp_steam_persona_name(pn, sizeof pn) && pn[0] == '\0');
     test_lobby_codes();
     test_compact_netinfo_and_b64();
     test_scan_filter();

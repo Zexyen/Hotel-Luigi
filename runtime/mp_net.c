@@ -404,6 +404,7 @@ static uint16_t g_lan_test_peer_port;
 static SteamFlatApi g_steam;
 static SteamId64    g_steam_my_id;
 static char         g_steam_my_name[64];
+static int          g_steam_has_persona;
 static SteamId64    g_steam_lobby_id;
 static SteamId64    g_steam_pending_invite_lobby;
 static SteamApiCall g_steam_create_call;
@@ -680,17 +681,22 @@ static int steam_load_and_init(uint32_t app_id) {
     if (!ok) return 0;
 
     g_steam.ManualDispatch_Init();
-    g_steam.initialized = 1;
 
     ISteamUser *u = g_steam.GetUser();
     g_steam_my_id = u ? g_steam.User_GetSteamID(u) : 0;
+    g_steam_has_persona = 0;
     if (g_steam.GetFriends && g_steam.Friends_GetPersonaName) {
         ISteamFriends *f = g_steam.GetFriends();
         const char *pn = f ? g_steam.Friends_GetPersonaName(f) : NULL;
-        snprintf(g_steam_my_name, sizeof g_steam_my_name, "%s", (pn && pn[0]) ? pn : "SteamUser");
-    } else {
+        if (pn && pn[0]) {
+            snprintf(g_steam_my_name, sizeof g_steam_my_name, "%s", pn);
+            g_steam_has_persona = 1;
+        }
+    }
+    if (!g_steam_has_persona) {
         snprintf(g_steam_my_name, sizeof g_steam_my_name, "SteamUser");
     }
+    g_steam.initialized = 1;
     if (g_steam.GetNetUtils && g_steam.NetUtils_InitRelayNetworkAccess) {
         ISteamNetworkingUtils *nu = g_steam.GetNetUtils();
         if (nu) g_steam.NetUtils_InitRelayNetworkAccess(nu);
@@ -1730,6 +1736,15 @@ void mp_shutdown(void) {
 int mp_is_active(void) { return g_active_mode != MP_MODE_OFF; }
 int mp_active_mode(void) { return g_active_mode; }
 int mp_steam_ready(void) { return g_steam.initialized != 0; }
+int mp_steam_persona_name(char *buf, size_t cap) {
+    if (!buf || !cap) return 0;
+    buf[0] = '\0';
+    AcquireSRWLockExclusive(&g_mp_lock);
+    int ok = (g_steam.initialized && g_steam_has_persona && g_steam_my_name[0] != '\0');
+    if (ok) snprintf(buf, cap, "%s", g_steam_my_name);
+    ReleaseSRWLockExclusive(&g_mp_lock);
+    return ok;
+}
 void mp_set_ldn_notify(MpLdnNotifyFn fn) { AcquireSRWLockExclusive(&g_mp_lock); g_notify_cb = fn; ReleaseSRWLockExclusive(&g_mp_lock); }
 
 uint32_t mp_local_ip(void) { return g_active_mode == MP_MODE_OFF ? 0x7f000001u : g_local_vip; }
