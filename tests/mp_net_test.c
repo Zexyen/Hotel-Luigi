@@ -331,6 +331,31 @@ static void test_two_process_lan_session(void) {
 }
 #endif
 
+static void test_vdf_library_parser(void) {
+    const char *vdf =
+        "\"libraryfolders\"\n"
+        "{\n"
+        "\t\"0\"\n"
+        "\t{\n"
+        "\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n"
+        "\t\t\"label\"\t\t\"\"\n"
+        "\t}\n"
+        "\t\"1\"\n"
+        "\t{\n"
+        "\t\t\"path\"\t\t\"D:\\\\SteamLibrary\\\\\"\n"
+        "\t}\n"
+        "\t\"2\"\t\t\"/mnt/games/SteamLibrary/\"\n"
+        "\t\"3\"\t\t\"D:\\\\SteamLibrary\"\n"
+        "}\n";
+    char out[8][512];
+    int n = mp_parse_vdf_library_paths(vdf, out, 8);
+    assert(n == 3);
+    assert(strcmp(out[0], "C:\\Program Files (x86)\\Steam") == 0);
+    assert(strcmp(out[1], "D:\\SteamLibrary") == 0);
+    assert(strcmp(out[2], "/mnt/games/SteamLibrary") == 0);
+    printf("  mp_net_test: libraryfolders.vdf parser ok\n");
+}
+
 int main(void) {
     printf("mp_net standalone test\n");
     char pn[64] = "sentinel";
@@ -338,6 +363,7 @@ int main(void) {
     test_lobby_codes();
     test_compact_netinfo_and_b64();
     test_scan_filter();
+    test_vdf_library_parser();
 #ifndef _WIN32
     test_two_process_lan_session();
 #endif

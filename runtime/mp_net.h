@@ -107,6 +107,7 @@ int      mp_b64_decode(const char *in, uint8_t *out, size_t out_cap, size_t *out
 int      mp_scan_filter_matches(const uint8_t *net_info, const uint8_t *scan_filter, int is_private);
 size_t   mp_pack_netinfo_compact(const uint8_t *net_info, uint8_t *out, size_t out_cap);
 int      mp_unpack_netinfo_compact(const uint8_t *in, size_t in_len, uint8_t *net_info);
+int      mp_parse_vdf_library_paths(const char *vdf_text, char out[][512], int max_out);
 
 /* Optional per-instance test override (lets a single process or multi-process unit test pin LAN port & peer) */
 void mp_test_configure_lan(uint16_t listen_port, const char *direct_peer_host, uint16_t direct_peer_port);

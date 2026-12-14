@@ -24,11 +24,9 @@ On Nintendo Switch, ScareScraper Local Wireless supports up to **4 consoles (8 p
 
 ### Setup (Steam)
 
-1. Have the Steam desktop client running and logged in (launching Hotel-Luigi as a Non-Steam Game is optional; either direct launch or launching through Steam works).
-2. Place Valve's 64-bit redistributable Steamworks API library in your main Hotel-Luigi folder (beside `hotel-luigi-game.exe` / `hotel-luigi-game`, or inside `build/`, or in `HL_DATA`, or set `HL_STEAM_API=/path/to/lib`):
-   - **Windows:** `steam_api64.dll` (64-bit; SDK 1.50+)
-   - **Linux:** `libsteam_api.so`
-   - **macOS:** `libsteam_api.dylib`
+1. Have the Steam desktop client running and logged in (launching Hotel-Luigi directly or as a Non-Steam Game both work).
+2. Hotel-Luigi **automatically discovers** Valve's 64-bit Steamworks library (`steam_api64.dll` / `libsteam_api.so` / `libsteam_api.dylib`, SDK 1.50+) from your local Steam library folders (`libraryfolders.vdf` -> `steamapps/common`) and caches the path for fast startup.
+   - If you have no 64-bit Steam games installed yet, you can either install Spacewar (`steam://install/480`) or drop `steam_api64.dll` / `libsteam_api.so` / `libsteam_api.dylib` manually into your main Hotel-Luigi folder (beside `hotel-luigi-game.exe` / `hotel-luigi-game`, or inside `build/`, or set `HL_STEAM_API=/path/to/lib`).
 3. Ensure `multiplayer = steam` in `config/graphics.ini` (the default; you can also switch live in the **F1 → Multiplayer** menu).
 
 ### Hosting and Joining ScareScraper

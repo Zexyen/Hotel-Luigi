@@ -16,6 +16,11 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#ifndef _WIN32
+#include <dlfcn.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#endif
 
 #include "mp_net.h"
 #include "steam_flat.h"
@@ -537,13 +542,415 @@ static void *steam_sym_any(HMODULE m, const char *const *names, int count) {
     return NULL;
 }
 
+static void mp_free_lib(HMODULE m) {
+    if (!m) return;
+#ifdef _WIN32
+    FreeLibrary(m);
+#else
+    dlclose(m);
+#endif
+}
+
 static char *mp_last_sep(char *p) {
     char *s = strrchr(p, '/');
     char *b = strrchr(p, '\\');
     return (b && (!s || b > s)) ? b : s;
 }
 
-static HMODULE steam_try_load_lib(char *loaded_path, size_t path_cap, char *err_buf, size_t err_cap) {
+static int mp_path_eq(const char *a, const char *b) {
+#ifdef _WIN32
+    return _stricmp(a, b) == 0;
+#else
+    return strcmp(a, b) == 0;
+#endif
+}
+
+static void mp_normalize_dir(char *p) {
+#ifdef _WIN32
+    for (char *q = p; *q; q++) if (*q == '/') *q = '\\';
+#endif
+    size_t len = strlen(p);
+    while (len > 1 && (p[len - 1] == '/' || p[len - 1] == '\\')) {
+#ifdef _WIN32
+        if (len == 3 && p[1] == ':') break; /* keep "C:\" */
+#endif
+        p[--len] = '\0';
+    }
+}
+
+static void mp_add_unique_dir(char out[][512], int *count, int max_out, const char *dir) {
+    if (!dir || !dir[0] || *count >= max_out) return;
+    char norm[512];
+    snprintf(norm, sizeof norm, "%s", dir);
+    mp_normalize_dir(norm);
+    if (!norm[0]) return;
+    for (int i = 0; i < *count; i++) {
+        if (mp_path_eq(out[i], norm)) return;
+    }
+    snprintf(out[*count], sizeof out[0], "%s", norm);
+    (*count)++;
+}
+
+static const char *mp_vdf_read_quoted(const char *p, char *out, size_t cap) {
+    while (*p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (*p != '"') return NULL;
+    p++;
+    size_t n = 0;
+    while (*p && *p != '"' && *p != '\r' && *p != '\n') {
+        char ch = *p++;
+        if (ch == '\\' && *p && *p != '\r' && *p != '\n') ch = *p++;
+        if (n + 1 < cap) out[n++] = ch;
+    }
+    out[n] = '\0';
+    if (*p == '"') p++;
+    return p;
+}
+
+int mp_parse_vdf_library_paths(const char *vdf_text, char out[][512], int max_out) {
+    if (!vdf_text || !out || max_out <= 0) return 0;
+    int count = 0;
+    const char *p = vdf_text;
+    while (*p && count < max_out) {
+        const char *eol = strchr(p, '\n');
+        const char *next_line = eol ? (eol + 1) : (p + strlen(p));
+        char k[128], v[512];
+        const char *after_k = mp_vdf_read_quoted(p, k, sizeof k);
+        if (after_k && after_k < next_line) {
+            const char *after_v = mp_vdf_read_quoted(after_k, v, sizeof v);
+            if (after_v && after_v <= next_line && v[0]) {
+                int is_path = (_stricmp(k, "path") == 0);
+                if (!is_path && k[0] >= '0' && k[0] <= '9') {
+                    int all_digits = 1;
+                    for (const char *q = k; *q; q++) if (*q < '0' || *q > '9') { all_digits = 0; break; }
+                    if (all_digits && (v[0] == '/' || (isalpha((unsigned char)v[0]) && v[1] == ':')))
+                        is_path = 1;
+                }
+                if (is_path) mp_add_unique_dir(out, &count, max_out, v);
+            }
+        }
+        p = next_line;
+    }
+    return count;
+}
+
+static void mp_read_vdf_into(const char *vdf_path, char libs[][512], int *count, int max_libs) {
+    FILE *fp = fopen(vdf_path, "rb");
+    if (!fp) return;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return; }
+    long sz = ftell(fp);
+    if (sz <= 0 || sz > 512 * 1024) { fclose(fp); return; }
+    rewind(fp);
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(fp); return; }
+    size_t got = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    buf[got] = '\0';
+    char parsed[16][512];
+    int n = mp_parse_vdf_library_paths(buf, parsed, 16);
+    free(buf);
+    for (int i = 0; i < n; i++) mp_add_unique_dir(libs, count, max_libs, parsed[i]);
+}
+
+#ifdef _WIN32
+static int mp_reg_read_str(HKEY root, const char *subkey, const char *val, char *out, size_t cap) {
+    HKEY k = NULL;
+    if (RegOpenKeyExA(root, subkey, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    DWORD type = 0, sz = (DWORD)(cap - 1);
+    LONG r = RegQueryValueExA(k, val, NULL, &type, (LPBYTE)out, &sz);
+    RegCloseKey(k);
+    if (r != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || sz == 0) return 0;
+    out[sz < cap ? sz : cap - 1] = '\0';
+    return out[0] != '\0';
+}
+#endif
+
+static int mp_collect_steam_libraries(char libs[][512], int max_libs) {
+    int n = 0;
+    const char *env_root = getenv("HL_STEAM_ROOT");
+    if (env_root && env_root[0]) {
+        mp_add_unique_dir(libs, &n, max_libs, env_root);
+    } else {
+#ifdef _WIN32
+        char reg[512];
+        if (mp_reg_read_str(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath", reg, sizeof reg))
+            mp_add_unique_dir(libs, &n, max_libs, reg);
+        if (mp_reg_read_str(HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath", reg, sizeof reg))
+            mp_add_unique_dir(libs, &n, max_libs, reg);
+        if (mp_reg_read_str(HKEY_LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath", reg, sizeof reg))
+            mp_add_unique_dir(libs, &n, max_libs, reg);
+        mp_add_unique_dir(libs, &n, max_libs, "C:\\Program Files (x86)\\Steam");
+        mp_add_unique_dir(libs, &n, max_libs, "C:\\Program Files\\Steam");
+#elif defined(__APPLE__)
+        const char *home = getenv("HOME");
+        if (home && home[0]) {
+            char p[512];
+            snprintf(p, sizeof p, "%s/Library/Application Support/Steam", home);
+            mp_add_unique_dir(libs, &n, max_libs, p);
+        }
+#else
+        const char *home = getenv("HOME");
+        if (home && home[0]) {
+            char p[512];
+            snprintf(p, sizeof p, "%s/.local/share/Steam", home);
+            mp_add_unique_dir(libs, &n, max_libs, p);
+            snprintf(p, sizeof p, "%s/.steam/steam", home);
+            mp_add_unique_dir(libs, &n, max_libs, p);
+            snprintf(p, sizeof p, "%s/.steam/root", home);
+            mp_add_unique_dir(libs, &n, max_libs, p);
+            snprintf(p, sizeof p, "%s/.steam/debian-installation", home);
+            mp_add_unique_dir(libs, &n, max_libs, p);
+            snprintf(p, sizeof p, "%s/.var/app/com.valvesoftware.Steam/.local/share/Steam", home);
+            mp_add_unique_dir(libs, &n, max_libs, p);
+        }
+#endif
+    }
+    int base_n = n;
+    for (int i = 0; i < base_n; i++) {
+        char vdf[512];
+#ifdef _WIN32
+        snprintf(vdf, sizeof vdf, "%s\\steamapps\\libraryfolders.vdf", libs[i]);
+        mp_read_vdf_into(vdf, libs, &n, max_libs);
+        snprintf(vdf, sizeof vdf, "%s\\config\\libraryfolders.vdf", libs[i]);
+        mp_read_vdf_into(vdf, libs, &n, max_libs);
+#else
+        snprintf(vdf, sizeof vdf, "%s/steamapps/libraryfolders.vdf", libs[i]);
+        mp_read_vdf_into(vdf, libs, &n, max_libs);
+        snprintf(vdf, sizeof vdf, "%s/config/libraryfolders.vdf", libs[i]);
+        mp_read_vdf_into(vdf, libs, &n, max_libs);
+#endif
+    }
+    return n;
+}
+
+/* Bind all required Steamworks flat-C exports from module m.
+ * Returns: 0 = missing required exports (old SDK < 1.50), 1 = SDK 1.50+, 2 = modern SDK 1.59+ (InitFlat). */
+static int steam_bind_exports(HMODULE m, SteamFlatApi *api) {
+    SteamFlatApi s;
+    memset(&s, 0, sizeof s);
+    s.lib_handle = m;
+    s.loaded = 1;
+
+    /* Core symbols */
+    s.InitFlat = (int32_t (*)(char *))GetProcAddress(m, "SteamAPI_InitFlat");
+    s.Init = (bool (*)(void))GetProcAddress(m, "SteamAPI_Init");
+    s.Shutdown = (void (*)(void))GetProcAddress(m, "SteamAPI_Shutdown");
+    s.GetHSteamPipe = (HSteamPipe (*)(void))GetProcAddress(m, "SteamAPI_GetHSteamPipe");
+    s.ManualDispatch_Init = (void (*)(void))GetProcAddress(m, "SteamAPI_ManualDispatch_Init");
+    s.ManualDispatch_RunFrame = (void (*)(HSteamPipe))GetProcAddress(m, "SteamAPI_ManualDispatch_RunFrame");
+    s.ManualDispatch_GetNextCallback = (bool (*)(HSteamPipe, SteamCallbackMsg *))GetProcAddress(m, "SteamAPI_ManualDispatch_GetNextCallback");
+    s.ManualDispatch_FreeLastCallback = (void (*)(HSteamPipe))GetProcAddress(m, "SteamAPI_ManualDispatch_FreeLastCallback");
+    s.ManualDispatch_GetAPICallResult = (bool (*)(HSteamPipe, SteamApiCall, void *, int, int, bool *))GetProcAddress(m, "SteamAPI_ManualDispatch_GetAPICallResult");
+
+    /* Versioned interface accessors (try newest SDK versions down to older SDKs) */
+    static const char *const k_user[] = {"SteamAPI_SteamUser_v023", "SteamAPI_SteamUser_v022", "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v020", "SteamUser"};
+    static const char *const k_friends[] = {"SteamAPI_SteamFriends_v018", "SteamAPI_SteamFriends_v017", "SteamAPI_SteamFriends_v016", "SteamFriends"};
+    static const char *const k_mm[] = {"SteamAPI_SteamMatchmaking_v009", "SteamMatchmaking"};
+    static const char *const k_netmsg[] = {"SteamAPI_SteamNetworkingMessages_SteamAPI_v002", "SteamAPI_SteamNetworkingMessages_v002"};
+    static const char *const k_netutils[] = {"SteamAPI_SteamNetworkingUtils_SteamAPI_v004", "SteamAPI_SteamNetworkingUtils_SteamAPI_v003", "SteamAPI_SteamNetworkingUtils_v003"};
+
+    s.GetUser = (ISteamUser *(*)(void))steam_sym_any(m, k_user, 5);
+    s.GetFriends = (ISteamFriends *(*)(void))steam_sym_any(m, k_friends, 4);
+    s.GetMatchmaking = (ISteamMatchmaking *(*)(void))steam_sym_any(m, k_mm, 2);
+    s.GetNetMessages = (ISteamNetworkingMessages *(*)(void))steam_sym_any(m, k_netmsg, 2);
+    s.GetNetUtils = (ISteamNetworkingUtils *(*)(void))steam_sym_any(m, k_netutils, 3);
+
+    /* ISteamUser */
+    s.User_GetSteamID = (SteamId64 (*)(ISteamUser *))GetProcAddress(m, "SteamAPI_ISteamUser_GetSteamID");
+
+    /* ISteamFriends */
+    s.Friends_GetPersonaName = (const char *(*)(ISteamFriends *))GetProcAddress(m, "SteamAPI_ISteamFriends_GetPersonaName");
+    s.Friends_ActivateGameOverlayInviteDialog = (void (*)(ISteamFriends *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
+    s.Friends_SetRichPresence = (bool (*)(ISteamFriends *, const char *, const char *))GetProcAddress(m, "SteamAPI_ISteamFriends_SetRichPresence");
+    s.Friends_ClearRichPresence = (void (*)(ISteamFriends *))GetProcAddress(m, "SteamAPI_ISteamFriends_ClearRichPresence");
+
+    /* ISteamMatchmaking */
+    s.MM_CreateLobby = (SteamApiCall (*)(ISteamMatchmaking *, int, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_CreateLobby");
+    s.MM_JoinLobby = (SteamApiCall (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_JoinLobby");
+    s.MM_LeaveLobby = (void (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_LeaveLobby");
+    s.MM_RequestLobbyList = (SteamApiCall (*)(ISteamMatchmaking *))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_RequestLobbyList");
+    s.MM_AddStringFilter = (void (*)(ISteamMatchmaking *, const char *, const char *, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter");
+    s.MM_AddDistanceFilter = (void (*)(ISteamMatchmaking *, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter");
+    s.MM_AddResultCountFilter = (void (*)(ISteamMatchmaking *, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter");
+    s.MM_GetLobbyByIndex = (SteamId64 (*)(ISteamMatchmaking *, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetLobbyByIndex");
+    s.MM_RequestLobbyData = (bool (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_RequestLobbyData");
+    s.MM_GetLobbyData = (const char *(*)(ISteamMatchmaking *, SteamId64, const char *))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetLobbyData");
+    s.MM_SetLobbyData = (bool (*)(ISteamMatchmaking *, SteamId64, const char *, const char *))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_SetLobbyData");
+    s.MM_SetLobbyType = (bool (*)(ISteamMatchmaking *, SteamId64, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_SetLobbyType");
+    s.MM_SetLobbyJoinable = (bool (*)(ISteamMatchmaking *, SteamId64, bool))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_SetLobbyJoinable");
+    s.MM_GetLobbyOwner = (SteamId64 (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetLobbyOwner");
+    s.MM_GetNumLobbyMembers = (int (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers");
+    s.MM_GetLobbyMemberByIndex = (SteamId64 (*)(ISteamMatchmaking *, SteamId64, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex");
+
+    /* ISteamNetworkingMessages & Utils */
+    s.NetMsg_SendMessageToUser = (int32_t (*)(ISteamNetworkingMessages *, const SteamNetIdentity *, const void *, uint32_t, int, int))GetProcAddress(m, "SteamAPI_ISteamNetworkingMessages_SendMessageToUser");
+    s.NetMsg_ReceiveMessagesOnChannel = (int (*)(ISteamNetworkingMessages *, int, SteamNetMessage **, int))GetProcAddress(m, "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel");
+    s.NetMsg_AcceptSessionWithUser = (bool (*)(ISteamNetworkingMessages *, const SteamNetIdentity *))GetProcAddress(m, "SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser");
+    s.NetMsg_CloseSessionWithUser = (bool (*)(ISteamNetworkingMessages *, const SteamNetIdentity *))GetProcAddress(m, "SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser");
+    s.NetUtils_InitRelayNetworkAccess = (void (*)(ISteamNetworkingUtils *))GetProcAddress(m, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess");
+
+    if ((!s.InitFlat && !s.Init) || !s.GetHSteamPipe ||
+        !s.ManualDispatch_Init || !s.ManualDispatch_RunFrame ||
+        !s.ManualDispatch_GetNextCallback || !s.ManualDispatch_FreeLastCallback ||
+        !s.ManualDispatch_GetAPICallResult || !s.GetUser || !s.GetMatchmaking ||
+        !s.GetNetMessages || !s.User_GetSteamID || !s.MM_CreateLobby ||
+        !s.MM_JoinLobby || !s.MM_LeaveLobby || !s.MM_RequestLobbyList ||
+        !s.MM_GetLobbyData || !s.MM_SetLobbyData || !s.NetMsg_SendMessageToUser ||
+        !s.NetMsg_ReceiveMessagesOnChannel || !s.NetMsg_AcceptSessionWithUser) {
+        return 0;
+    }
+    *api = s;
+    return s.InitFlat ? 2 : 1;
+}
+
+static int mp_skip_scan_subdir(const char *name) {
+    static const char *const k_skip[] = {
+        "Content", "Assets", "Movies", "Videos", "Music", "Audio", "Sound", "Sounds",
+        "Textures", "Maps", "Levels", "Saves", "SaveGames", "Logs", "ShaderCache",
+        "Localization", "StreamingAssets", "Mods", "Workshop", "Screenshots", "Replays",
+        "Downloads", "Temp", "Cache", "x86", "win32", "linux32", "i386", "i686",
+        ".git", "node_modules", "__pycache__", "DirectX", "_CommonRedist", "vcredist",
+    };
+    if (!name || name[0] == '.') return 1;
+    for (size_t i = 0; i < sizeof k_skip / sizeof k_skip[0]; i++) {
+        if (_stricmp(name, k_skip[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+typedef struct {
+    const char *lib_name;
+    int dirs_visited;
+    uint64_t deadline_ms;
+    int best_score;
+    SteamFlatApi best_api;
+    char best_path[512];
+    int saw_old_sdk;
+} SteamLibScan;
+
+static void mp_scan_consider_file(SteamLibScan *sc, const char *path) {
+    HMODULE m = LoadLibraryA(path);
+    if (!m) return;
+    SteamFlatApi cand;
+    int score = steam_bind_exports(m, &cand);
+    if (score == 0) {
+        mp_free_lib(m);
+        sc->saw_old_sdk++;
+        return;
+    }
+    if (score > sc->best_score) {
+        if (sc->best_api.lib_handle) mp_free_lib(sc->best_api.lib_handle);
+        sc->best_api = cand;
+        sc->best_score = score;
+        snprintf(sc->best_path, sizeof sc->best_path, "%s", path);
+        /* Once we have a working SDK 1.50+ library, cap any extra search for a newer one to 250 ms */
+        if (score == 1) {
+            uint64_t cap = mp_now_ms() + 250;
+            if (cap < sc->deadline_ms) sc->deadline_ms = cap;
+        }
+    } else {
+        mp_free_lib(m);
+    }
+}
+
+static void mp_scan_dir_for_steam_api(SteamLibScan *sc, const char *dir, int depth) {
+    if (sc->best_score >= 2 || depth > 7 || sc->dirs_visited >= 4000 || mp_now_ms() >= sc->deadline_ms) return;
+    sc->dirs_visited++;
+
+#ifdef _WIN32
+    char pattern[540];
+    snprintf(pattern, sizeof pattern, "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    char subdirs[64][260];
+    int nsub = 0;
+    do {
+        const char *name = fd.cFileName;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth < 7 && nsub < 64 && !mp_skip_scan_subdir(name))
+                snprintf(subdirs[nsub++], sizeof subdirs[0], "%s", name);
+        } else if (_stricmp(name, sc->lib_name) == 0) {
+            char full[512];
+            snprintf(full, sizeof full, "%s\\%s", dir, name);
+            mp_scan_consider_file(sc, full);
+            if (sc->best_score >= 2) break;
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    for (int i = 0; i < nsub && sc->best_score < 2; i++) {
+        char child[512];
+        snprintf(child, sizeof child, "%s\\%s", dir, subdirs[i]);
+        mp_scan_dir_for_steam_api(sc, child, depth + 1);
+    }
+#else
+    DIR *d = opendir(dir);
+    if (!d) return;
+    char subdirs[64][260];
+    int nsub = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        const char *name = e->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        char full[512];
+        snprintf(full, sizeof full, "%s/%s", dir, name);
+        struct stat st;
+        if (lstat(full, &st) != 0 || S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 7 && nsub < 64 && !mp_skip_scan_subdir(name))
+                snprintf(subdirs[nsub++], sizeof subdirs[0], "%s", name);
+        } else if (S_ISREG(st.st_mode) && strcmp(name, sc->lib_name) == 0) {
+            mp_scan_consider_file(sc, full);
+            if (sc->best_score >= 2) break;
+        }
+    }
+    closedir(d);
+    for (int i = 0; i < nsub && sc->best_score < 2; i++) {
+        char child[512];
+        snprintf(child, sizeof child, "%s/%s", dir, subdirs[i]);
+        mp_scan_dir_for_steam_api(sc, child, depth + 1);
+    }
+#endif
+}
+
+static void steam_cache_file_path(const char *exe_dir, char *out, size_t cap) {
+#ifdef _WIN32
+    const char sep = '\\';
+#else
+    const char sep = '/';
+#endif
+    const char *data = getenv("HL_DATA");
+    if (data && data[0]) {
+        snprintf(out, cap, "%s%ccache%csteam_api_path.txt", data, sep, sep);
+    } else if (exe_dir && exe_dir[0]) {
+        snprintf(out, cap, "%s%ccache%csteam_api_path.txt", exe_dir, sep, sep);
+    } else {
+        out[0] = '\0';
+    }
+}
+
+static int steam_cache_read(const char *cache_file, char *out, size_t cap) {
+    if (!cache_file || !cache_file[0]) return 0;
+    FILE *fp = fopen(cache_file, "rb");
+    if (!fp) return 0;
+    size_t n = fread(out, 1, cap - 1, fp);
+    fclose(fp);
+    out[n] = '\0';
+    while (n > 0 && (out[n - 1] == '\r' || out[n - 1] == '\n' || out[n - 1] == ' ')) out[--n] = '\0';
+    return n > 0;
+}
+
+static void steam_cache_write(const char *cache_file, const char *path) {
+    if (!cache_file || !cache_file[0] || !path || !path[0]) return;
+    FILE *fp = fopen(cache_file, "wb");
+    if (!fp) return;
+    fprintf(fp, "%s\n", path);
+    fclose(fp);
+}
+
+static int steam_discover_and_bind(SteamFlatApi *out_api, char *loaded_path, size_t path_cap,
+                                   char *err_buf, size_t err_cap) {
 #ifdef _WIN32
     const char *lib_name = "steam_api64.dll";
     const char sep = '\\';
@@ -554,17 +961,19 @@ static HMODULE steam_try_load_lib(char *loaded_path, size_t path_cap, char *err_
     const char *lib_name = "libsteam_api.so";
     const char sep = '/';
 #endif
-    char cand[14][512];
+    char cand[16][512];
     int n = 0;
     const char *env_path = getenv("HL_STEAM_API");
     if (env_path && env_path[0]) snprintf(cand[n++], sizeof cand[0], "%s", env_path);
 
     char exe[512] = {0};
+    char exe_dir[512] = {0};
     char hint_dir[512] = {0};
     if (GetModuleFileNameA(NULL, exe, (DWORD)(sizeof exe - 1)) > 0) {
         char *slash = mp_last_sep(exe);
         if (slash) {
             *slash = '\0';
+            snprintf(exe_dir, sizeof exe_dir, "%s", exe);
             /* 1. Beside hotel-luigi-runtime (build/) */
             snprintf(cand[n++], sizeof cand[0], "%s%c%s", exe, sep, lib_name);
             snprintf(hint_dir, sizeof hint_dir, "%s", exe);
@@ -591,17 +1000,34 @@ static HMODULE steam_try_load_lib(char *loaded_path, size_t path_cap, char *err_
     snprintf(cand[n++], sizeof cand[0], ".%c%s", sep, lib_name);
     snprintf(cand[n++], sizeof cand[0], "..%c%s", sep, lib_name);
     snprintf(cand[n++], sizeof cand[0], "..%c..%c%s", sep, sep, lib_name);
+
+    /* Cached path from an earlier auto-discovery (skipped when HL_STEAM_ROOT overrides) */
+    char cache_file[512] = {0};
+    steam_cache_file_path(exe_dir, cache_file, sizeof cache_file);
+    if (!getenv("HL_STEAM_ROOT")) {
+        char cached[512];
+        if (steam_cache_read(cache_file, cached, sizeof cached))
+            snprintf(cand[n++], sizeof cand[0], "%s", cached);
+    }
     snprintf(cand[n++], sizeof cand[0], "%s", lib_name);
 
     char found_failed[512] = {0};
+    int found_old_sdk = 0;
 #ifdef _WIN32
     unsigned long found_err = 0;
 #endif
     for (int i = 0; i < n; i++) {
         HMODULE m = LoadLibraryA(cand[i]);
         if (m) {
-            snprintf(loaded_path, path_cap, "%s", cand[i]);
-            return m;
+            SteamFlatApi tmp;
+            if (steam_bind_exports(m, &tmp) > 0) {
+                *out_api = tmp;
+                snprintf(loaded_path, path_cap, "%s", cand[i]);
+                return 1;
+            }
+            mp_free_lib(m);
+            found_old_sdk++;
+            continue;
         }
         if (!found_failed[0]) {
             FILE *fp = fopen(cand[i], "rb");
@@ -614,6 +1040,38 @@ static HMODULE steam_try_load_lib(char *loaded_path, size_t path_cap, char *err_
             }
         }
     }
+
+    /* Auto-discover an official SDK 1.50+ Steamworks library from the user's local Steam libraries */
+    const char *no_scan = getenv("HL_STEAM_NO_SCAN");
+    if (!no_scan || atoi(no_scan) == 0) {
+        char libs[16][512];
+        int nlibs = mp_collect_steam_libraries(libs, 16);
+        if (nlibs > 0) {
+            SteamLibScan sc;
+            memset(&sc, 0, sizeof sc);
+            sc.lib_name = lib_name;
+            sc.deadline_ms = mp_now_ms() + 1500;
+            for (int i = 0; i < nlibs && sc.best_score < 2; i++) {
+                char common[512];
+                snprintf(common, sizeof common, "%s%csteamapps%ccommon", libs[i], sep, sep);
+                mp_scan_dir_for_steam_api(&sc, common, 0);
+#ifndef _WIN32
+                if (sc.best_score < 2) {
+                    snprintf(common, sizeof common, "%s/SteamApps/common", libs[i]);
+                    mp_scan_dir_for_steam_api(&sc, common, 0);
+                }
+#endif
+            }
+            found_old_sdk += sc.saw_old_sdk;
+            if (sc.best_score > 0 && sc.best_api.lib_handle) {
+                *out_api = sc.best_api;
+                snprintf(loaded_path, path_cap, "%s", sc.best_path);
+                if (!getenv("HL_STEAM_ROOT")) steam_cache_write(cache_file, sc.best_path);
+                return 1;
+            }
+        }
+    }
+
     if (err_buf && err_cap) {
         if (found_failed[0]) {
 #ifdef _WIN32
@@ -624,13 +1082,16 @@ static HMODULE steam_try_load_lib(char *loaded_path, size_t path_cap, char *err_
 #else
             snprintf(err_buf, err_cap, "Found %s but failed to load (wrong architecture or missing deps)", found_failed);
 #endif
+        } else if (found_old_sdk > 0) {
+            snprintf(err_buf, err_cap, "Found %d older %s copy(s) missing SDK 1.50+ flat-C exports; place a newer %s in %s",
+                     found_old_sdk, lib_name, lib_name, hint_dir[0] ? hint_dir : "the Hotel-Luigi folder");
         } else if (hint_dir[0]) {
-            snprintf(err_buf, err_cap, "%s not found; place it in %s", lib_name, hint_dir);
+            snprintf(err_buf, err_cap, "%s not found in %s or local Steam libraries", lib_name, hint_dir);
         } else {
             snprintf(err_buf, err_cap, "%s not found", lib_name);
         }
     }
-    return NULL;
+    return 0;
 }
 
 static int steam_load_and_init(uint32_t app_id) {
@@ -649,85 +1110,17 @@ static int steam_load_and_init(uint32_t app_id) {
         mp_set_env_var("SteamGameId", id_str);
     }
 
-    HMODULE m = steam_try_load_lib(g_steam.loaded_path, sizeof g_steam.loaded_path,
-                                   g_steam.last_error, sizeof g_steam.last_error);
-    if (!m) {
-        if (!g_steam.last_error[0])
-            snprintf(g_steam.last_error, sizeof g_steam.last_error, "Steam API library not found");
+    char loaded_path[512] = {0};
+    char err_buf[256] = {0};
+    uint32_t want_app = g_steam.app_id;
+    if (!steam_discover_and_bind(&g_steam, loaded_path, sizeof loaded_path, err_buf, sizeof err_buf)) {
+        g_steam.app_id = want_app;
+        snprintf(g_steam.last_error, sizeof g_steam.last_error, "%s",
+                 err_buf[0] ? err_buf : "Steam API library not found");
         return 0;
     }
-    g_steam.lib_handle = m;
-    g_steam.loaded = 1;
-
-    /* Core symbols */
-    g_steam.InitFlat = (int32_t (*)(char *))GetProcAddress(m, "SteamAPI_InitFlat");
-    g_steam.Init = (bool (*)(void))GetProcAddress(m, "SteamAPI_Init");
-    g_steam.Shutdown = (void (*)(void))GetProcAddress(m, "SteamAPI_Shutdown");
-    g_steam.GetHSteamPipe = (HSteamPipe (*)(void))GetProcAddress(m, "SteamAPI_GetHSteamPipe");
-    g_steam.ManualDispatch_Init = (void (*)(void))GetProcAddress(m, "SteamAPI_ManualDispatch_Init");
-    g_steam.ManualDispatch_RunFrame = (void (*)(HSteamPipe))GetProcAddress(m, "SteamAPI_ManualDispatch_RunFrame");
-    g_steam.ManualDispatch_GetNextCallback = (bool (*)(HSteamPipe, SteamCallbackMsg *))GetProcAddress(m, "SteamAPI_ManualDispatch_GetNextCallback");
-    g_steam.ManualDispatch_FreeLastCallback = (void (*)(HSteamPipe))GetProcAddress(m, "SteamAPI_ManualDispatch_FreeLastCallback");
-    g_steam.ManualDispatch_GetAPICallResult = (bool (*)(HSteamPipe, SteamApiCall, void *, int, int, bool *))GetProcAddress(m, "SteamAPI_ManualDispatch_GetAPICallResult");
-
-    /* Versioned interface accessors (try newest SDK versions down to older SDKs) */
-    static const char *const k_user[] = {"SteamAPI_SteamUser_v023", "SteamAPI_SteamUser_v022", "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v020", "SteamUser"};
-    static const char *const k_friends[] = {"SteamAPI_SteamFriends_v018", "SteamAPI_SteamFriends_v017", "SteamAPI_SteamFriends_v016", "SteamFriends"};
-    static const char *const k_mm[] = {"SteamAPI_SteamMatchmaking_v009", "SteamMatchmaking"};
-    static const char *const k_netmsg[] = {"SteamAPI_SteamNetworkingMessages_SteamAPI_v002", "SteamAPI_SteamNetworkingMessages_v002"};
-    static const char *const k_netutils[] = {"SteamAPI_SteamNetworkingUtils_SteamAPI_v004", "SteamAPI_SteamNetworkingUtils_SteamAPI_v003"};
-
-    g_steam.GetUser = (ISteamUser *(*)(void))steam_sym_any(m, k_user, 5);
-    g_steam.GetFriends = (ISteamFriends *(*)(void))steam_sym_any(m, k_friends, 4);
-    g_steam.GetMatchmaking = (ISteamMatchmaking *(*)(void))steam_sym_any(m, k_mm, 2);
-    g_steam.GetNetMessages = (ISteamNetworkingMessages *(*)(void))steam_sym_any(m, k_netmsg, 2);
-    g_steam.GetNetUtils = (ISteamNetworkingUtils *(*)(void))steam_sym_any(m, k_netutils, 2);
-
-    /* ISteamUser */
-    g_steam.User_GetSteamID = (SteamId64 (*)(ISteamUser *))GetProcAddress(m, "SteamAPI_ISteamUser_GetSteamID");
-
-    /* ISteamFriends */
-    g_steam.Friends_GetPersonaName = (const char *(*)(ISteamFriends *))GetProcAddress(m, "SteamAPI_ISteamFriends_GetPersonaName");
-    g_steam.Friends_ActivateGameOverlayInviteDialog = (void (*)(ISteamFriends *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
-    g_steam.Friends_SetRichPresence = (bool (*)(ISteamFriends *, const char *, const char *))GetProcAddress(m, "SteamAPI_ISteamFriends_SetRichPresence");
-    g_steam.Friends_ClearRichPresence = (void (*)(ISteamFriends *))GetProcAddress(m, "SteamAPI_ISteamFriends_ClearRichPresence");
-
-    /* ISteamMatchmaking */
-    g_steam.MM_CreateLobby = (SteamApiCall (*)(ISteamMatchmaking *, int, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_CreateLobby");
-    g_steam.MM_JoinLobby = (SteamApiCall (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_JoinLobby");
-    g_steam.MM_LeaveLobby = (void (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_LeaveLobby");
-    g_steam.MM_RequestLobbyList = (SteamApiCall (*)(ISteamMatchmaking *))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_RequestLobbyList");
-    g_steam.MM_AddStringFilter = (void (*)(ISteamMatchmaking *, const char *, const char *, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter");
-    g_steam.MM_AddDistanceFilter = (void (*)(ISteamMatchmaking *, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter");
-    g_steam.MM_AddResultCountFilter = (void (*)(ISteamMatchmaking *, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter");
-    g_steam.MM_GetLobbyByIndex = (SteamId64 (*)(ISteamMatchmaking *, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetLobbyByIndex");
-    g_steam.MM_RequestLobbyData = (bool (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_RequestLobbyData");
-    g_steam.MM_GetLobbyData = (const char *(*)(ISteamMatchmaking *, SteamId64, const char *))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetLobbyData");
-    g_steam.MM_SetLobbyData = (bool (*)(ISteamMatchmaking *, SteamId64, const char *, const char *))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_SetLobbyData");
-    g_steam.MM_SetLobbyType = (bool (*)(ISteamMatchmaking *, SteamId64, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_SetLobbyType");
-    g_steam.MM_SetLobbyJoinable = (bool (*)(ISteamMatchmaking *, SteamId64, bool))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_SetLobbyJoinable");
-    g_steam.MM_GetLobbyOwner = (SteamId64 (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetLobbyOwner");
-    g_steam.MM_GetNumLobbyMembers = (int (*)(ISteamMatchmaking *, SteamId64))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers");
-    g_steam.MM_GetLobbyMemberByIndex = (SteamId64 (*)(ISteamMatchmaking *, SteamId64, int))GetProcAddress(m, "SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex");
-
-    /* ISteamNetworkingMessages & Utils */
-    g_steam.NetMsg_SendMessageToUser = (int32_t (*)(ISteamNetworkingMessages *, const SteamNetIdentity *, const void *, uint32_t, int, int))GetProcAddress(m, "SteamAPI_ISteamNetworkingMessages_SendMessageToUser");
-    g_steam.NetMsg_ReceiveMessagesOnChannel = (int (*)(ISteamNetworkingMessages *, int, SteamNetMessage **, int))GetProcAddress(m, "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel");
-    g_steam.NetMsg_AcceptSessionWithUser = (bool (*)(ISteamNetworkingMessages *, const SteamNetIdentity *))GetProcAddress(m, "SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser");
-    g_steam.NetMsg_CloseSessionWithUser = (bool (*)(ISteamNetworkingMessages *, const SteamNetIdentity *))GetProcAddress(m, "SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser");
-    g_steam.NetUtils_InitRelayNetworkAccess = (void (*)(ISteamNetworkingUtils *))GetProcAddress(m, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess");
-
-    if ((!g_steam.InitFlat && !g_steam.Init) || !g_steam.GetHSteamPipe ||
-        !g_steam.ManualDispatch_Init || !g_steam.ManualDispatch_RunFrame ||
-        !g_steam.ManualDispatch_GetNextCallback || !g_steam.ManualDispatch_FreeLastCallback ||
-        !g_steam.ManualDispatch_GetAPICallResult || !g_steam.GetUser || !g_steam.GetMatchmaking ||
-        !g_steam.GetNetMessages || !g_steam.User_GetSteamID || !g_steam.MM_CreateLobby ||
-        !g_steam.MM_JoinLobby || !g_steam.MM_LeaveLobby || !g_steam.MM_RequestLobbyList ||
-        !g_steam.MM_GetLobbyData || !g_steam.MM_SetLobbyData || !g_steam.NetMsg_SendMessageToUser ||
-        !g_steam.NetMsg_ReceiveMessagesOnChannel || !g_steam.NetMsg_AcceptSessionWithUser) {
-        snprintf(g_steam.last_error, sizeof g_steam.last_error, "Steam API missing required flat-C exports (need SDK 1.50+)");
-        return 0;
-    }
+    g_steam.app_id = want_app;
+    snprintf(g_steam.loaded_path, sizeof g_steam.loaded_path, "%s", loaded_path);
 
     /* Ensure SteamAppId/SteamGameId are still set right before InitFlat/Init */
     {
