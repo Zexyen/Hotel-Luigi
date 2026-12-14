@@ -436,6 +436,7 @@ static uint64_t mp_now_ms(void) { return GetTickCount64(); }
 
 static void mp_set_env_var(const char *k, const char *v) {
 #ifdef _WIN32
+    SetEnvironmentVariableA(k, v);
     _putenv_s(k, v);
 #else
     setenv(k, v, 1);
@@ -536,42 +537,97 @@ static void *steam_sym_any(HMODULE m, const char *const *names, int count) {
     return NULL;
 }
 
-static HMODULE steam_try_load_lib(char *loaded_path, size_t path_cap) {
+static char *mp_last_sep(char *p) {
+    char *s = strrchr(p, '/');
+    char *b = strrchr(p, '\\');
+    return (b && (!s || b > s)) ? b : s;
+}
+
+static HMODULE steam_try_load_lib(char *loaded_path, size_t path_cap, char *err_buf, size_t err_cap) {
 #ifdef _WIN32
     const char *lib_name = "steam_api64.dll";
+    const char sep = '\\';
 #elif defined(__APPLE__)
     const char *lib_name = "libsteam_api.dylib";
+    const char sep = '/';
 #else
     const char *lib_name = "libsteam_api.so";
+    const char sep = '/';
 #endif
-    char cand[8][512];
+    char cand[14][512];
     int n = 0;
     const char *env_path = getenv("HL_STEAM_API");
     if (env_path && env_path[0]) snprintf(cand[n++], sizeof cand[0], "%s", env_path);
 
     char exe[512] = {0};
+    char hint_dir[512] = {0};
     if (GetModuleFileNameA(NULL, exe, (DWORD)(sizeof exe - 1)) > 0) {
-        char *slash = strrchr(exe, '/');
-        char *bslash = strrchr(exe, '\\');
-        if (bslash && (!slash || bslash > slash)) slash = bslash;
+        char *slash = mp_last_sep(exe);
         if (slash) {
             *slash = '\0';
-            snprintf(cand[n++], sizeof cand[0], "%s/%s", exe, lib_name);
+            /* 1. Beside hotel-luigi-runtime (build/) */
+            snprintf(cand[n++], sizeof cand[0], "%s%c%s", exe, sep, lib_name);
+            snprintf(hint_dir, sizeof hint_dir, "%s", exe);
+            /* 2. Parent install folder beside hotel-luigi-game.exe (root/) */
+            char *parent = mp_last_sep(exe);
+            if (parent && parent > exe) {
+                *parent = '\0';
+                snprintf(cand[n++], sizeof cand[0], "%s%c%s", exe, sep, lib_name);
+                snprintf(hint_dir, sizeof hint_dir, "%s", exe);
+                /* 3. Grandparent (nested layout) */
+                char *gp = mp_last_sep(exe);
+                if (gp && gp > exe) {
+                    *gp = '\0';
+                    snprintf(cand[n++], sizeof cand[0], "%s%c%s", exe, sep, lib_name);
+                }
+            }
         }
     }
     const char *data = getenv("HL_DATA");
     if (data && data[0]) {
-        snprintf(cand[n++], sizeof cand[0], "%s/%s", data, lib_name);
-        snprintf(cand[n++], sizeof cand[0], "%s/build/%s", data, lib_name);
+        snprintf(cand[n++], sizeof cand[0], "%s%c%s", data, sep, lib_name);
+        snprintf(cand[n++], sizeof cand[0], "%s%cbuild%c%s", data, sep, sep, lib_name);
     }
-    snprintf(cand[n++], sizeof cand[0], "./%s", lib_name);
+    snprintf(cand[n++], sizeof cand[0], ".%c%s", sep, lib_name);
+    snprintf(cand[n++], sizeof cand[0], "..%c%s", sep, lib_name);
+    snprintf(cand[n++], sizeof cand[0], "..%c..%c%s", sep, sep, lib_name);
     snprintf(cand[n++], sizeof cand[0], "%s", lib_name);
 
+    char found_failed[512] = {0};
+#ifdef _WIN32
+    unsigned long found_err = 0;
+#endif
     for (int i = 0; i < n; i++) {
         HMODULE m = LoadLibraryA(cand[i]);
         if (m) {
             snprintf(loaded_path, path_cap, "%s", cand[i]);
             return m;
+        }
+        if (!found_failed[0]) {
+            FILE *fp = fopen(cand[i], "rb");
+            if (fp) {
+                fclose(fp);
+                snprintf(found_failed, sizeof found_failed, "%s", cand[i]);
+#ifdef _WIN32
+                found_err = (unsigned long)GetLastError();
+#endif
+            }
+        }
+    }
+    if (err_buf && err_cap) {
+        if (found_failed[0]) {
+#ifdef _WIN32
+            if (found_err == 193)
+                snprintf(err_buf, err_cap, "Found %s but it is not a 64-bit DLL (error 193; need 64-bit steam_api64.dll)", found_failed);
+            else
+                snprintf(err_buf, err_cap, "Found %s but LoadLibraryA failed (error %lu)", found_failed, found_err);
+#else
+            snprintf(err_buf, err_cap, "Found %s but failed to load (wrong architecture or missing deps)", found_failed);
+#endif
+        } else if (hint_dir[0]) {
+            snprintf(err_buf, err_cap, "%s not found; place it in %s", lib_name, hint_dir);
+        } else {
+            snprintf(err_buf, err_cap, "%s not found", lib_name);
         }
     }
     return NULL;
@@ -582,9 +638,22 @@ static int steam_load_and_init(uint32_t app_id) {
     memset(&g_steam, 0, sizeof g_steam);
     g_steam.app_id = app_id ? app_id : MP_DEFAULT_STEAM_APPID;
 
-    HMODULE m = steam_try_load_lib(g_steam.loaded_path, sizeof g_steam.loaded_path);
+    /* Always set SteamAppId/SteamGameId to the configured multiplayer AppID (default 480 Spacewar)
+     * BEFORE loading steam_api64.dll / calling SteamAPI_InitFlat: launching Hotel-Luigi as a
+     * Non-Steam Game through Steam sets SteamAppId to 0 or a shortcut ID (>0x80000000), which
+     * otherwise prevents Steamworks matchmaking and SDR networking from initializing. */
+    {
+        char id_str[32];
+        snprintf(id_str, sizeof id_str, "%u", g_steam.app_id);
+        mp_set_env_var("SteamAppId", id_str);
+        mp_set_env_var("SteamGameId", id_str);
+    }
+
+    HMODULE m = steam_try_load_lib(g_steam.loaded_path, sizeof g_steam.loaded_path,
+                                   g_steam.last_error, sizeof g_steam.last_error);
     if (!m) {
-        snprintf(g_steam.last_error, sizeof g_steam.last_error, "Steam API library not found");
+        if (!g_steam.last_error[0])
+            snprintf(g_steam.last_error, sizeof g_steam.last_error, "Steam API library not found");
         return 0;
     }
     g_steam.lib_handle = m;
@@ -660,8 +729,8 @@ static int steam_load_and_init(uint32_t app_id) {
         return 0;
     }
 
-    /* Set SteamAppId env var if not already set by Steam client */
-    if (!getenv("SteamAppId") || !getenv("SteamAppId")[0]) {
+    /* Ensure SteamAppId/SteamGameId are still set right before InitFlat/Init */
+    {
         char id_str[32];
         snprintf(id_str, sizeof id_str, "%u", g_steam.app_id);
         mp_set_env_var("SteamAppId", id_str);
