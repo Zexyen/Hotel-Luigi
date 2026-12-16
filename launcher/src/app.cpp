@@ -109,6 +109,7 @@ const std::vector<SettingDef>& setting_defs()
 			{{"16:9", "16:9"}, {"auto", "Auto"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
 		{"hud", "HUD", "Off hides health, money and the map in the story", {{"on", "On"}, {"off", "Off"}}, 1, "on"},
+		{"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.", {{"off", "Off"}, {"2x", "2x"}, {"4x", "4x"}}, 1, "off"},
 		{"upscaler", "Upscaling", UPSCALER_NOTE,
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
 			 {"dlaa", "DLAA"}, {"dlss_quality", "DLSS Quality"}, {"dlss_balanced", "DLSS Balanced"}, {"dlss_performance", "DLSS Performance"}, {"dlss_ultra_performance", "DLSS Ultra Performance"},
@@ -137,11 +138,14 @@ const std::vector<SettingDef>& setting_defs()
 			4},
 		{"scarescraper_timer", "ScareScraper timer", "Off stops the floor clock in ScareScraper", {{"on", "On"}, {"off", "Off"}}, 4, "on"},
 		{"scarescraper_traps", "ScareScraper traps", "Off lets a solo player go from traps at once", {{"on", "On"}, {"off", "Off"}}, 4, "on"},
+		{"multiplayer", "Multiplayer", "ScareScraper online over Steam (needs libsteam_api) or LAN", {{"steam", "Steam"}, {"lan", "LAN"}, {"off", "Off"}}, 4, "steam"},
+		{"steam_lobby_privacy", "Steam lobby privacy", "Who can see and join your hosted Steam room", {{"friends", "Friends only"}, {"public", "Public"}, {"private", "Private"}}, 4, "friends"},
 		{"audio_output", "Audio output", "5.1 surround is the game's own mix for a 5.1 or 7.1 output", {{"stereo", "Stereo"}, {"surround", "5.1 surround"}}, 4},
 		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
 			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
-		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
+		// the launcher's own (config/launcher.ini; the game never reads it): App::sound, update::check
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
+		{"check_updates", "Check for updates", "Check GitHub for newer releases on start; off skips update prompts", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};
 	return d;
 }
@@ -1593,6 +1597,13 @@ void App::step_setting(int index, int dir)
 	bump_row = index;                      // the other rows go back to none, so a later refresh does not replay theirs
 	refresh_settings();
 	prompts_read();
+	if (!std::strcmp(d.key, "check_updates"))
+	{
+		if (update::enabled(paths))
+			update::check(paths);
+		else
+			update::cancel();
+	}
 	sound(0);                              // (after the write: switching the sounds on ticks, off does not)
 }
 

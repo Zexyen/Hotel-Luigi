@@ -17,6 +17,17 @@ void display_vsync_apply(void) { g_vsync_applied++; }
 int display_window_apply(void) { g_win_applied++; return 1; }
 void display_quit(void) { g_quit_called++; }
 void display_mouse_want(int on) { (void)on; }
+static char g_clip[128];
+static int g_mp_applied, g_mp_invited, g_mp_left;
+static char g_mp_code_stub[32] = "HL-TEST1234";
+int display_clipboard_set(const char *t) { snprintf(g_clip, sizeof g_clip, "%s", t ? t : ""); return 1; }
+int display_clipboard_get(char *out, size_t cap) { snprintf(out, cap, "%s", g_clip); return g_clip[0] != 0; }
+void mp_apply_options(void) { g_mp_applied++; }
+void mp_status_text(char *buf, size_t cap) { snprintf(buf, cap, "Steam ready (Tester)"); }
+int  mp_lobby_code(char *buf, size_t cap) { snprintf(buf, cap, "%s", g_mp_code_stub); return g_mp_code_stub[0] != 0; }
+int  mp_open_steam_invite(void) { g_mp_invited++; return 1; }
+int  mp_join_by_code(const char *code, char *msg_out, size_t msg_cap) { snprintf(msg_out, msg_cap, "Queued %s", code); return 1; }
+void mp_leave_lobby(void) { g_mp_left++; }
 /* Witch Time issue 338: the keyboard's bindings, as nnpad_sdl.c keeps them (first | second << 8) */
 #define TKB2(a, b) ((a) | ((b) << 8))
 static const int g_tkb_def[25] = {TKB2(VK_RBUTTON, VK_RETURN), TKB2(VK_SPACE, VK_BACK), VK_LBUTTON, 'E', 'C', TKB2(VK_MBUTTON, 'V'),
@@ -59,7 +70,7 @@ uint32_t nnhid_menu_pad(void) { return g_pad; }
 int display_mouse_pixels(int *x, int *y) { *x = *y = -1; return 0; }
 SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }
 
-static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[16384]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
+static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[65536]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
 static void spit(const char *path, const char *s) { FILE *f = fopen(path, "wb"); fputs(s, f); fclose(f); }
 static void save_bmp(const char *path, const uint8_t *px, int w, int h) {
     FILE *f = fopen(path, "wb");
@@ -277,6 +288,19 @@ int main(int argc, char **argv) {
         assert(gfx_option_set("volume", "150") && gfx_options()->volume == 1.5f && gfx_option_set("volume", "999") && gfx_options()->volume == 2.0f);
         assert(gfx_option_set("volume", "100") && gfx_options()->volume == 1.0f);
     }
+    {   /* hud_upscale (from Moon River #107): off / 2x / 4x, applies live */
+        int hur = row_of("hud_upscale");
+        assert(hur >= 0 && row_count(hur) == 3 && k_rows[hur].apply == A_LIVE);
+        for (const char *c = k_rows[hur].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+        for (int k = 0; k < row_count(hur); k++)
+            for (const char *c = k_rows[hur].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+        for (const char *c = k_rows[hur].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        assert(gfx_options()->hud_upscale == 0 && !strcmp(k_rows[hur].val[g_cur[hur]], "off") && !row_restart(hur));
+        change(hur, 1, 0); assert(gfx_options()->hud_upscale == 2 && !row_restart(hur) && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "2x"));
+        change(hur, 1, 0); assert(gfx_options()->hud_upscale == 4 && !row_restart(hur) && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "4x"));
+        assert(gfx_option_set("hud_upscale", "bogus") && gfx_options()->hud_upscale == 0);
+        set_value(hur, 0); assert(gfx_options()->hud_upscale == 0 && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "off"));
+    }
     {   /* upscaling, frame generation, Controls page, and Quit to desktop */
         int up = row_of("upscaler"), sh = row_of("sharpness"), fg = row_of("frame_generation"), ctl = row_of("controls"), qt = row_of("quit"), b0 = row_of("bind_strobulb"), bp = row_of("bind_preset");
         assert(up >= 0 && row_count(up) == 21 && sh >= 0 && fg >= 0 && ctl >= 0 && qt >= 0 && b0 >= 0 && bp >= 0);
@@ -434,6 +458,37 @@ int main(int argc, char **argv) {
         assert(activate(rst, 1) && g_tkb[0] != g_tkb_def[0] && !strcmp(val_name(rst), "Confirm?"));
         assert(activate(rst, 1) && !memcmp(g_tkb, g_tkb_def, sizeof g_tkb) && g_mcam && fabsf(g_msens - 1.0f) < 0.01f && g_cur[a] == g_tkb_def[0]);
         page_go(1, 3); assert(g_sel == kbr);                    /* back from the keys: their way in is chosen */
+        ReleaseSRWLockExclusive(&g_lock);
+        InterlockedExchange(&g_open, 0); Sleep(200);
+        pcmenu_take_work();
+    }
+    {   /* Multiplayer sub-page (page 4): glyphs, live option apply, invite/copy/join/leave actions */
+        int mpp = row_of("mp_menu"), mpm = row_of("multiplayer"), mppv = row_of("steam_lobby_privacy");
+        int mpi = row_of("mp_invite"), mpc = row_of("mp_copy_code"), mpj = row_of("mp_join_clip"), mpl = row_of("mp_leave");
+        assert(mpp >= 0 && mpm >= 0 && mppv >= 0 && mpi >= 0 && mpc >= 0 && mpj >= 0 && mpl >= 0);
+        for (int i = 0; i < NROW; i++) {
+            if (k_rows[i].page != 4 && i != mpp) continue;
+            for (const char *c = k_rows[i].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+            for (int k = 0; k < row_count(i); k++)
+                for (const char *c = k_rows[i].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+            for (const char *c = k_rows[i].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        }
+        menu_open("mp_test");
+        AcquireSRWLockExclusive(&g_lock);
+        page_go(0, 0);
+        assert(row_on(mpp) && activate(mpp, 1) && g_page == 4);
+        int prev_app = g_mp_applied;
+        change(mpm, 1, 0); assert(g_mp_applied == prev_app + 1);
+        change(mppv, 1, 0); assert(g_mp_applied == prev_app + 2);
+        assert(activate(mpi, 1) && g_mp_invited == 1);
+        assert(activate(mpc, 1) && !strcmp(g_clip, "HL-TEST1234"));
+        assert(activate(mpj, 1) && strstr(g_mp_msg, "HL-TEST1234") != NULL);
+        assert(activate(mpl, 1) && g_mp_left == 1);
+        g_ver++;
+        ReleaseSRWLockExclusive(&g_lock);
+        panel(dir, "pcmenu_mp_1920x1080", 1920, 1080);
+        AcquireSRWLockExclusive(&g_lock);
+        page_go(0, 4); assert(g_page == 0 && g_sel == mpp);
         ReleaseSRWLockExclusive(&g_lock);
         InterlockedExchange(&g_open, 0); Sleep(200);
         pcmenu_take_work();
