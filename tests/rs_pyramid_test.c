@@ -29,20 +29,20 @@ int main(void) {
         static const int drs[][2] = {{864, 486}, {432, 243}, {216, 121}, {108, 60}, {54, 30}};
         for (unsigned i = 0; i < 5; i++) {
             int w = docked[i][0], h = docked[i][1];
-            check("docked bloom target ok", rs_bloom_target_ok(RS_BLOOM_FORMAT, w, h, 1920, 1080));
-            check("docked bloom same-size ping-pong", rs_bloom_next(RS_BLOOM_FORMAT, w, h, RS_BLOOM_FORMAT, w, h, 1920, 1080));
+            check("docked bloom target ok", rs_bloom_target_ok(RS_BLOOM_FORMAT, w, h, 1920, 1080) == (i > 0));      /* issue 244: not the half-size level */
+            check("docked bloom same-size ping-pong", (i > 0) == rs_bloom_next(RS_BLOOM_FORMAT, w, h, RS_BLOOM_FORMAT, w, h, 1920, 1080));
             if (i + 1 < 5) check("docked bloom downsample", rs_bloom_next(RS_BLOOM_FORMAT, w, h, RS_BLOOM_FORMAT, docked[i + 1][0], docked[i + 1][1], 1920, 1080));
         }
         for (unsigned i = 0; i < 5; i++) {
             int w = handheld[i][0], h = handheld[i][1];
-            check("handheld bloom target ok", rs_bloom_target_ok(RS_BLOOM_FORMAT, w, h, 1280, 720));
-            check("handheld bloom same-size ping-pong", rs_bloom_next(RS_BLOOM_FORMAT, w, h, RS_BLOOM_FORMAT, w, h, 1280, 720));
+            check("handheld bloom target ok", rs_bloom_target_ok(RS_BLOOM_FORMAT, w, h, 1280, 720) == (i > 0));      /* issue 244: not the half-size level */
+            check("handheld bloom same-size ping-pong", (i > 0) == rs_bloom_next(RS_BLOOM_FORMAT, w, h, RS_BLOOM_FORMAT, w, h, 1280, 720));
             if (i + 1 < 5) check("handheld bloom downsample", rs_bloom_next(RS_BLOOM_FORMAT, w, h, RS_BLOOM_FORMAT, handheld[i + 1][0], handheld[i + 1][1], 1280, 720));
         }
         for (unsigned i = 0; i < 5; i++) {
             int w = drs[i][0], h = drs[i][1];
-            check("drs bloom target ok", rs_bloom_target_ok(RS_BLOOM_FORMAT, w, h, 1920, 1080));
-            check("drs bloom same-size ping-pong", rs_bloom_next(RS_BLOOM_FORMAT, w, h, RS_BLOOM_FORMAT, w, h, 1920, 1080));
+            check("drs bloom target ok", rs_bloom_target_ok(RS_BLOOM_FORMAT, w, h, 1920, 1080) == (i > 0));      /* issue 244: not the half-size level */
+            check("drs bloom same-size ping-pong", (i > 0) == rs_bloom_next(RS_BLOOM_FORMAT, w, h, RS_BLOOM_FORMAT, w, h, 1920, 1080));
             if (i + 1 < 5) check("drs bloom downsample", rs_bloom_next(RS_BLOOM_FORMAT, w, h, RS_BLOOM_FORMAT, drs[i + 1][0], drs[i + 1][1], 1920, 1080));
         }
         check("reject full-size scene target", !rs_bloom_target_ok(RS_BLOOM_FORMAT, 1920, 1080, 1920, 1080));
