@@ -3473,11 +3473,14 @@ static void rs_bloom_keep(VStage *fs) {
     if (!fs || !R.prog[1] || !rs_bloom_max1_on() || rs_render_scale() <= 1.0f || R.ncol != 1 || R.depth.tex) return;
     Tex *c = R.col[0].tex;
     if (!c || c->dead || wintex_is(c) || rs_post_has(c)) return;
+    int fx = stage_fx(&R.prog[1]->st[1]);
+    /* issue 244: the bright pass's own target stays scaled: the depth of field draws into the same texture, next to a scaled second target */
+    static Tex *bright;
+    if (fx == FX_DOWN) { bright = c; return; }
     if (c->rs_max1 && (!c->vk || !((VTex *)c->vk)->rs)) return;
     if (!rs_bloom_target_ok(c->b.format, c->b.width, c->b.height, g_rs_bw, g_rs_bh)) return;
-    int fx = stage_fx(&R.prog[1]->st[1]);
     if (fx == FX_TONEMAP || fx == FX_GRAIN) return;
-    int hit = (fx == FX_DOWN);
+    int hit = 0;
     for (int i = 0; !hit && i < fs->nsmp; i++) {
         unsigned u = fs->smp[i].unit;
         if (u >= 32) continue;
@@ -3487,7 +3490,8 @@ static void rs_bloom_keep(VStage *fs) {
             Tex *same = nvn_front_tex_same(t);
             if (same && same->rs_max1) t->rs_max1 = 1;
         }
-        if (t->rs_max1 && rs_bloom_next(t->b.format, t->b.width, t->b.height, c->b.format, c->b.width, c->b.height, g_rs_bw, g_rs_bh)) hit = 1;
+        int from = t->rs_max1 || (bright && (t == bright || (t->vk && t->vk == bright->vk)));
+        if (from && rs_bloom_next(t->b.format, t->b.width, t->b.height, c->b.format, c->b.width, c->b.height, g_rs_bw, g_rs_bh)) hit = 1;
     }
     if (hit) rs_demote_max1(c);
 }

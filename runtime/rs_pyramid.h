@@ -18,10 +18,12 @@ static int rs_pyramid_next(int src_format, int src_w, int src_h, unsigned stage_
 /* [hotelluigi] issue 236: LM3's bloom pyramid (960x540 -> 60x33 docked, 640x360 -> 40x22 handheld, R11G11B10F) runs
  * 4-tap box downsamples and 7-tap linear-filtered 13-tap Gaussian blurs using fixed game-resolution UV steps in CB3.
  * Scaling those targets above 1.0x makes the bilinear taps skip scaled texels, producing a plaid/grid halo around
- * bright lights. Keep bloom pyramid targets at game size when render scale > 1.0 (below 1.0 they still shrink). */
+ * bright lights. Keep the blurred levels (a quarter of the screen and smaller) at game size when render scale > 1.0
+ * (below 1.0 they still shrink). The half-size level is not blurred and is the depth of field's target too: it stays
+ * scaled (issue 244). */
 #define RS_BLOOM_FORMAT 0x3f
 static int rs_bloom_target_ok(int format, int w, int h, int base_w, int base_h) {
-    return format == RS_BLOOM_FORMAT && w > 0 && h > 0 && w <= base_w / 2 && h <= base_h / 2;
+    return format == RS_BLOOM_FORMAT && w > 0 && h > 0 && w <= base_w / 4 && h <= base_h / 4;
 }
 static int rs_bloom_next(int src_format, int src_w, int src_h, int dst_format, int dst_w, int dst_h, int base_w, int base_h) {
     if (src_format != RS_BLOOM_FORMAT || !rs_bloom_target_ok(dst_format, dst_w, dst_h, base_w, base_h)) return 0;
