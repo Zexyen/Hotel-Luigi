@@ -1,26 +1,10 @@
-/* Shim of the game DLL generated WITH landing-pad resume entries (tools/hlbuild/src/lifter/eh.rs).
- * Everything of game_shim.c, plus what the exception unwinder needs from main: the resume table, and the host's
- * nro_catch_call for the functions that have a catch handler. The host finds game_eh_bind with GetProcAddress
- * (nncxxrt.c), so an exe works with either kind of DLL. */
-#include "game_shim.c"
-#include <stdlib.h>
+/* The game's side of the shim: affogato/runtime/game_shim_eh.h has the shared part and every variable the runtime imports. */
+#include "game_shim_eh.h"
 #include "ss_timer.h"
-
-typedef struct { uint64_t lp; void (*fn)(Ctx *, uint64_t); } NroResume;
-extern const NroResume resume_table_main[];
-extern const int resume_count_main;
-
-static void (*host_catch_call)(Ctx *, void (*)(Ctx *, uint64_t));
-void nro_catch_call(Ctx *c, void (*body)(Ctx *, uint64_t)) { host_catch_call(c, body); }
-
-__declspec(dllexport) void game_eh_bind(void (*catch_call)(Ctx *, void (*)(Ctx *, uint64_t)), const NroResume **table, int *count) {
-    host_catch_call = catch_call;
-    *table = resume_table_main;
-    *count = resume_count_main;
-}
+#include <stdlib.h>
 
 /* Host versions of game functions go here: the lifter sends the direct calls of an address listed in HOST_OVERRIDES
- * (../hlbuild/mod.rs) to h_<name>(Ctx *c), defined in this file, and so does the function table (calls through a pointer). */
+ * (../agbuild/mod.rs) to h_<name>(Ctx *c), defined in this file, and so does the function table (calls through a pointer). */
 
 /* graphics.ini aspect_ratio (the 21:9 mod, built in; RECOMPS_ASPECT from gfx_options.c): main's screen-shape function
  * (0x67be0: the screen's width / height) answers the shape asked for. The game's own function still runs: its first
@@ -146,21 +130,6 @@ void h_mimic_spit(Ctx *c) {
     f_7100207920(c);
 }
 
-/* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
- * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
-__declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
-
-/* Live scene render scale (runtime/nvn_vk_draw.c rs_scale / rs_apply; 0 = 1.0): read by h_taa_jitter below so the game's
- * Halton(2,3) camera jitter matches the scaled render target even across live F1 resolution_scale changes. */
-__declspec(dllexport) volatile float game_rs_sx, game_rs_sy;
-
-/* Main 3D scene camera ring published by h_cam_update and latched per submission in runtime/nvn_gl.c queue_submit
- * (by game_cam_seq) so the render thread always reads the exact camera that drew the submitted command lists.
- * Matrices are stored transposed into column-vector row-major order to match runtime/nvn_vk_fsr.c F.c3[64]:
- * [0..15] View, [16..31] JitteredProj, [32..47] JitteredVP, [48..63] InvView. */
-typedef struct { float m[64]; } GameCam;
-__declspec(dllexport) GameCam game_cam_ring[16];
-__declspec(dllexport) volatile uint64_t game_cam_seq;
 static uint32_t g_taa_phase;
 
 static float lm3_halton(uint32_t idx, uint32_t base) {
@@ -221,12 +190,6 @@ void h_cam_update(Ctx *c) {
         game_cam_seq = seq;
     }
 }
-
-/* Motion vectors for moving objects (runtime/nvn_vk_fsr.c fsr_mv_last): by the address of an object's constant-buffer
- * slot this frame, the slot it used last frame. A game fills it from a host override of its upload; empty (as here),
- * objects keep the camera's vector. */
-typedef struct { volatile uint64_t dst, prev; } GameMvPair;
-__declspec(dllexport) GameMvPair game_mv_pairs[1 << 16];
 
 /* graphics.ini frame_rate = 60 .. 120: the game's step keeps the time a hitch takes (cutscene sound ahead of the picture).
  * FrameTimer::Update (0x79f320) steps by 0.8 x the last step + 0.2 x the mean of the middle 7 of the last 11 frame times
@@ -306,7 +269,7 @@ void h_job_try(Ctx *c) {
     if (c->x[0] && !(c->x[0] & 1)) os_idle_poll();
 }
 
-/* JobGroup wait f_71007a9b90's last spin (patched in at 0x71007a9d4c, games/lm3/hlbuild/mod.rs): every job of the group
+/* JobGroup wait f_71007a9b90's last spin (patched in at 0x71007a9d4c, games/lm3/agbuild/mod.rs): every job of the group
  * x19 is taken and the waiter waits for its pending count (+8) to reach 0 while the other workers finish them. The
  * console spins on its own core here; the same wait with the idle backoff. */
 void h_group_wait(Ctx *c) {

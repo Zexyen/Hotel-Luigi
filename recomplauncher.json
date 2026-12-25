@@ -35,7 +35,7 @@
     }
   ],
   "prepare": {
-    "program": ["Hotel-Luigi-x86_64.AppImage", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
+    "program": ["Hotel-Luigi-x86_64.AppImage", "Hotel-Luigi-aarch64.AppImage", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
     "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}", "--title-keys={input:title-keys}"],
     "label": "Building the game from your dump",
     "done": ["{install}/build/built_version"],
@@ -67,11 +67,20 @@
         "default": false,
         "args": ["--accept-licenses", "amd"],
         "license": { "name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md" }
+      },
+      {
+        "id": "xess_files",
+        "label": "Intel XeSS",
+        "note": "Downloads Intel's XeSS file from Intel's GitHub during the build, so Upscaling can use XeSS (best on Intel Arc, slower on other cards). It stays on this PC: never share the game folder with it.",
+        "os": ["windows"],
+        "default": false,
+        "args": ["--accept-licenses", "intel"],
+        "license": { "name": "Intel Simplified Software License", "url": "https://github.com/intel/xess/blob/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/LICENSE.txt" }
       }
     ]
   },
   "start": {
-    "program": ["Hotel-Luigi-x86_64.AppImage", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
+    "program": ["Hotel-Luigi-x86_64.AppImage", "Hotel-Luigi-aarch64.AppImage", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
     "args": ["--play"]
   },
   "system": {
@@ -146,18 +155,14 @@
         { "label": "120 fps", "set": { "frame_rate": "120" } },
         { "label": "144 fps", "set": { "frame_rate": "144" } },
         { "label": "165 fps", "set": { "frame_rate": "165" } },
-        { "label": "240 fps", "set": { "frame_rate": "240" } }
+        { "label": "180 fps", "set": { "frame_rate": "180" } },
+        { "label": "240 fps", "set": { "frame_rate": "240" } },
+        { "label": "360 fps", "set": { "frame_rate": "360" } },
+        { "label": "480 fps", "set": { "frame_rate": "480" } },
+        { "label": "720 fps", "set": { "frame_rate": "720" } },
+        { "label": "960 fps", "set": { "frame_rate": "960" } }
       ],
       "defaults": { "frame_rate": "30" }
-    },
-    {
-      "id": "frame_time_overlay", "label": "Performance overlay", "group": "Display",
-      "help": "Frame rate and frame time at the top right of the picture.",
-      "choices": [
-        { "label": "Off", "set": { "frame_time_overlay": "off" } },
-        { "label": "On", "set": { "frame_time_overlay": "on" } }
-      ],
-      "defaults": { "frame_time_overlay": "off" }
     },
     {
       "id": "graphics_preset", "label": "Graphics preset", "group": "Graphics",
@@ -192,15 +197,34 @@
       "id": "shadow_scale", "label": "Shadow resolution", "group": "Graphics",
       "help": "Shadow map multiplier (1x native, 2x high, 4x ultra). Higher values sharpen shadows at extra GPU and VRAM cost.",
       "choices": [
-        { "label": "1x (Native)", "set": { "shadow_scale": "1" } },
-        { "label": "2x (High)", "set": { "shadow_scale": "2" } },
-        { "label": "4x (Ultra)", "set": { "shadow_scale": "4" } }
+        { "label": "1 ×", "set": { "shadow_scale": "1" } },
+        { "label": "2 ×", "set": { "shadow_scale": "2" } },
+        { "label": "4 ×", "set": { "shadow_scale": "4" } }
       ],
       "defaults": { "shadow_scale": "1" }
     },
     {
+      "id": "console_mode", "label": "Console mode", "group": "Graphics",
+      "help": "Docked renders at 1080p, Handheld at 720p, lighter on the GPU. Applies at the next start.",
+      "choices": [
+        { "label": "Docked", "set": { "console_mode": "docked" } },
+        { "label": "Handheld", "set": { "console_mode": "handheld" } }
+      ],
+      "defaults": { "console_mode": "docked" }
+    },
+    {
+      "id": "ray_tracing", "label": "Ray tracing (Experimental)", "group": "Graphics",
+      "help": "Vulkan hardware ray tracing; F6 in the game cycles it live.",
+      "choices": [
+        { "label": "Off", "set": { "ray_tracing": "off" } },
+        { "label": "Path tracing", "set": { "ray_tracing": "path_tracing" } },
+        { "label": "Hybrid", "set": { "ray_tracing": "hybrid" } }
+      ],
+      "defaults": { "ray_tracing": "off" }
+    },
+    {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
-      "help": "FSR 3.1, DLSS or FSR 4. Native AA smooths edges; Quality to Ultra Performance upscale to internal resolution (above 900p). DLSS (NVIDIA RTX) and FSR 4 (AMD, Windows) need their files: tick them when you prepare the game, else FSR 3.1 runs.",
+      "help": "FSR 3.1, DLSS, FSR 4 or XeSS. Native AA smooths edges; Quality to Ultra Performance upscale to internal resolution (above 1080p). DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game, else FSR 3.1 runs.",
       "choices": [
         { "label": "Off", "set": { "upscaler": "off" } },
         { "label": "FSR 3 Native AA", "set": { "upscaler": "fsr3" } },
@@ -217,7 +241,22 @@
         { "label": "FSR 4 Quality", "set": { "upscaler": "fsr4_quality" } },
         { "label": "FSR 4 Balanced", "set": { "upscaler": "fsr4_balanced" } },
         { "label": "FSR 4 Performance", "set": { "upscaler": "fsr4_performance" } },
-        { "label": "FSR 4 Ultra Performance", "set": { "upscaler": "fsr4_ultra_performance" } }
+        { "label": "FSR 4 Ultra Performance", "set": { "upscaler": "fsr4_ultra_performance" } },
+        { "label": "XeSS Native AA", "set": { "upscaler": "xess" } },
+        { "label": "XeSS Quality", "set": { "upscaler": "xess_quality" } },
+        { "label": "XeSS Balanced", "set": { "upscaler": "xess_balanced" } },
+        { "label": "XeSS Performance", "set": { "upscaler": "xess_performance" } },
+        { "label": "XeSS Ultra Performance", "set": { "upscaler": "xess_ultra_performance" } },
+        { "label": "FSR 1", "set": { "upscaler": "fsr1" } },
+        { "label": "FSR 1 Quality", "set": { "upscaler": "fsr1_quality" } },
+        { "label": "FSR 1 Balanced", "set": { "upscaler": "fsr1_balanced" } },
+        { "label": "FSR 1 Performance", "set": { "upscaler": "fsr1_performance" } },
+        { "label": "FSR 1 Ultra Performance", "set": { "upscaler": "fsr1_ultra_performance" } },
+        { "label": "TAA", "set": { "upscaler": "taa" } },
+        { "label": "TAA Quality", "set": { "upscaler": "taa_quality" } },
+        { "label": "TAA Balanced", "set": { "upscaler": "taa_balanced" } },
+        { "label": "TAA Performance", "set": { "upscaler": "taa_performance" } },
+        { "label": "TAA Ultra Performance", "set": { "upscaler": "taa_ultra_performance" } }
       ],
       "defaults": { "upscaler": "off" }
     },
@@ -236,7 +275,7 @@
     },
     {
       "id": "frame_generation", "label": "Frame generation", "group": "Upscaling",
-      "help": "Experimental, Windows. Generates a frame between every two game frames. Needs Upscaling on and the DLSS or FSR 4 files (the ticks when you prepare the game).",
+      "help": "Experimental. Generates a frame between every two game frames. Motion Warp is built in; FSR and DLSS are for Windows and need their files (the ticks when you prepare the game).",
       "choices": [
         { "label": "Off", "set": { "frame_generation": "off" } },
         { "label": "On", "set": { "frame_generation": "on" } }
@@ -245,10 +284,11 @@
     },
     {
       "id": "frame_generator", "label": "Frame generation: type", "group": "Upscaling",
-      "help": "FSR (AMD FidelityFX DLLs) or DLSS (NVIDIA DLSSG DLL, RTX 40+).",
+      "help": "Motion Warp (built in), FSR (AMD FidelityFX DLLs) or DLSS (NVIDIA DLSSG DLL, RTX 40+).",
       "choices": [
         { "label": "FSR", "set": { "frame_generator": "fsr" } },
-        { "label": "DLSS", "set": { "frame_generator": "dlss" } }
+        { "label": "DLSS", "set": { "frame_generator": "dlss" } },
+        { "label": "Motion Warp", "set": { "frame_generator": "warp" } }
       ],
       "defaults": { "frame_generator": "fsr" }
     },
@@ -262,88 +302,6 @@
       "defaults": { "frame_generation_hud": "on" }
     },
     {
-      "id": "aspect_ratio", "label": "Picture shape", "group": "Graphics",
-      "help": "Wider shows more at the sides. Auto is the screen's.",
-      "choices": [
-        { "label": "16:9", "set": { "aspect_ratio": "16:9" } },
-        { "label": "Auto", "set": { "aspect_ratio": "auto" } }
-      ],
-      "defaults": { "aspect_ratio": "16:9" }
-    },
-    {
-      "id": "aspect", "label": "Picture fit", "group": "Graphics",
-      "help": "Keep the picture's shape, or fill the window.",
-      "choices": [
-        { "label": "Keep shape", "set": { "aspect": "keep" } },
-        { "label": "Stretch", "set": { "aspect": "stretch" } }
-      ],
-      "defaults": { "aspect": "keep" }
-    },
-    {
-      "id": "hud_area", "label": "HUD area", "group": "Graphics",
-      "help": "With aspect_ratio wider than 16:9: screen puts the HUD at the edges, 16:9 keeps it in the middle.",
-      "choices": [
-        { "label": "Full screen", "set": { "hud_area": "screen" } },
-        { "label": "Centered (16:9)", "set": { "hud_area": "16:9" } }
-      ],
-      "defaults": { "hud_area": "screen" }
-    },
-    {
-      "id": "hud", "label": "HUD", "group": "Graphics",
-      "help": "Off hides health, money and the map in the story. Menus, button prompts and talk stay.",
-      "choices": [
-        { "label": "On", "set": { "hud": "on" } },
-        { "label": "Off", "set": { "hud": "off" } }
-      ],
-      "defaults": { "hud": "on" }
-    },
-    {
-      "id": "hud_upscale", "label": "HUD upscaling", "group": "Graphics",
-      "help": "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.",
-      "choices": [
-        { "label": "Off", "set": { "hud_upscale": "off" } },
-        { "label": "2x", "set": { "hud_upscale": "2x" } },
-        { "label": "4x", "set": { "hud_upscale": "4x" } }
-      ],
-      "defaults": { "hud_upscale": "off" }
-    },
-    {
-      "id": "model_lod", "label": "Model detail", "group": "Graphics",
-      "help": "Highest keeps every model at its finest detail at any distance. Weaker GPUs may lose frame rate.",
-      "choices": [
-        { "label": "As on the console", "set": { "model_lod": "game" } },
-        { "label": "Highest", "set": { "model_lod": "highest" } }
-      ],
-      "defaults": { "model_lod": "game" }
-    },
-    {
-      "id": "film_grain", "label": "Film grain", "group": "Graphics",
-      "help": "The game's moving noise over the picture.",
-      "choices": [
-        { "label": "On", "set": { "film_grain": "on" } },
-        { "label": "Off", "set": { "film_grain": "off" } }
-      ],
-      "defaults": { "film_grain": "on" }
-    },
-    {
-      "id": "deband", "label": "Debanding", "group": "Graphics",
-      "help": "Smooths the colour bands of dark fog, glows and walls. Always off in HDR. Not on macOS yet.",
-      "choices": [
-        { "label": "On", "set": { "deband": "on" } },
-        { "label": "Off", "set": { "deband": "off" } }
-      ],
-      "defaults": { "deband": "on" }
-    },
-    {
-      "id": "color_depth", "label": "Color depth", "group": "Graphics",
-      "help": "16-bit keeps fine colour steps in dark fog, glows and walls. Costs some GPU time.",
-      "choices": [
-        { "label": "8-bit (Game)", "set": { "color_depth": "8" } },
-        { "label": "16-bit", "set": { "color_depth": "16" } }
-      ],
-      "defaults": { "color_depth": "8" }
-    },
-    {
       "id": "hdr", "label": "HDR", "group": "Graphics",
       "help": "Auto follows the desktop's HDR. Lights go above white.",
       "choices": [
@@ -354,8 +312,9 @@
       "defaults": { "hdr": "auto" }
     },
     {
-      "id": "hdr_format", "label": "HDR format", "group": "Graphics", "advanced": true,
+      "id": "hdr_format", "label": "HDR format", "group": "Graphics",
       "help": "HDR10 (10-bit PQ) or scRGB (16-bit linear float).",
+      "advanced": true,
       "choices": [
         { "label": "HDR10", "set": { "hdr_format": "hdr10" } },
         { "label": "scRGB", "set": { "hdr_format": "scrgb" } }
@@ -363,8 +322,9 @@
       "defaults": { "hdr_format": "hdr10" }
     },
     {
-      "id": "hdr_paper_white", "label": "HDR white", "group": "Graphics", "advanced": true,
+      "id": "hdr_paper_white", "label": "HDR white", "group": "Graphics",
       "help": "The game's white with HDR on. Auto is the desktop's.",
+      "advanced": true,
       "choices": [
         { "label": "Auto", "set": { "hdr_paper_white": "auto" } },
         { "label": "100 nits", "set": { "hdr_paper_white": "100" } },
@@ -377,8 +337,9 @@
       "defaults": { "hdr_paper_white": "auto" }
     },
     {
-      "id": "hdr_peak", "label": "HDR peak", "group": "Graphics", "advanced": true,
+      "id": "hdr_peak", "label": "HDR peak", "group": "Graphics",
       "help": "Your monitor's peak brightness, for the scene's lights.",
+      "advanced": true,
       "choices": [
         { "label": "Auto", "set": { "hdr_peak": "auto" } },
         { "label": "400 nits", "set": { "hdr_peak": "400" } },
@@ -392,13 +353,63 @@
       "defaults": { "hdr_peak": "auto" }
     },
     {
-      "id": "hdr_gamma", "label": "HDR gamma", "group": "Graphics", "advanced": true,
+      "id": "hdr_gamma", "label": "HDR gamma", "group": "Graphics",
       "help": "Gamma 2.2 (deep blacks) or sRGB (lighter darks).",
+      "advanced": true,
       "choices": [
         { "label": "Gamma 2.2", "set": { "hdr_gamma": "2.2" } },
         { "label": "sRGB", "set": { "hdr_gamma": "srgb" } }
       ],
       "defaults": { "hdr_gamma": "2.2" }
+    },
+    {
+      "id": "aspect", "label": "Picture fit", "group": "Graphics",
+      "help": "Keep the picture's shape, or fill the window.",
+      "choices": [
+        { "label": "Keep shape", "set": { "aspect": "keep" } },
+        { "label": "Stretch", "set": { "aspect": "stretch" } }
+      ],
+      "defaults": { "aspect": "keep" }
+    },
+    {
+      "id": "aspect_ratio", "label": "Aspect ratio", "group": "Graphics",
+      "help": "Wider shows more at the sides. Auto is the screen's.",
+      "choices": [
+        { "label": "16:9", "set": { "aspect_ratio": "16:9" } },
+        { "label": "Auto", "set": { "aspect_ratio": "auto" } },
+        { "label": "16:10", "set": { "aspect_ratio": "16:10" } },
+        { "label": "21:9", "set": { "aspect_ratio": "21:9" } },
+        { "label": "32:9", "set": { "aspect_ratio": "32:9" } }
+      ],
+      "defaults": { "aspect_ratio": "16:9" }
+    },
+    {
+      "id": "deband", "label": "Debanding", "group": "Graphics",
+      "help": "Smooths the colour bands of dark fog, glows and walls. Always off in HDR. Not on macOS yet.",
+      "choices": [
+        { "label": "On", "set": { "deband": "on" } },
+        { "label": "Off", "set": { "deband": "off" } }
+      ],
+      "defaults": { "deband": "on" }
+    },
+    {
+      "id": "color_depth", "label": "Colour depth", "group": "Graphics",
+      "help": "16-bit keeps fine colour steps in dark fog, glows and walls. Costs some GPU time.",
+      "choices": [
+        { "label": "8-bit (Game)", "set": { "color_depth": "8" } },
+        { "label": "16-bit", "set": { "color_depth": "16" } }
+      ],
+      "defaults": { "color_depth": "8" }
+    },
+    {
+      "id": "hud_upscale", "label": "HUD upscaling", "group": "Graphics",
+      "help": "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.",
+      "choices": [
+        { "label": "Off", "set": { "hud_upscale": "off" } },
+        { "label": "2x", "set": { "hud_upscale": "2x" } },
+        { "label": "4x", "set": { "hud_upscale": "4x" } }
+      ],
+      "defaults": { "hud_upscale": "off" }
     },
     {
       "id": "button_prompts", "label": "Button prompts", "group": "Controls", "in": "controllers",
@@ -413,6 +424,16 @@
       "defaults": { "general/button_prompts": "auto" }
     },
     {
+      "id": "layout", "label": "Face buttons", "group": "Controls", "in": "controllers",
+      "help": "Which button is A, and so confirms. Nintendo: the right one. Xbox / PlayStation: the one marked A, or Cross.",
+      "choices": [
+        { "label": "Auto", "set": { "general/layout": "auto" } },
+        { "label": "Position", "set": { "general/layout": "positional" } },
+        { "label": "Printed letter", "set": { "general/layout": "labels" } }
+      ],
+      "defaults": { "general/layout": "auto" }
+    },
+    {
       "id": "xbox_buttons", "label": "Xbox buttons", "group": "Controls", "in": "controllers",
       "help": "How the Xbox prompts look: plain, or coloured as on the pad.",
       "choices": [
@@ -420,16 +441,6 @@
         { "label": "Coloured", "set": { "general/xbox_buttons": "coloured" } }
       ],
       "defaults": { "general/xbox_buttons": "plain" }
-    },
-    {
-      "id": "layout", "label": "Face buttons", "group": "Controls", "in": "controllers",
-      "help": "Which button is A, and so confirms. Nintendo: the right one. Xbox / PlayStation: the one marked A, or Cross.",
-      "choices": [
-        { "label": "Auto", "set": { "general/layout": "auto" } },
-        { "label": "Nintendo", "set": { "general/layout": "positional" } },
-        { "label": "Xbox / PlayStation", "set": { "general/layout": "labels" } }
-      ],
-      "defaults": { "general/layout": "auto" }
     },
     {
       "id": "deadzone", "label": "Stick dead zone", "group": "Controls", "in": "controllers",
@@ -468,13 +479,54 @@
       "defaults": { "general/invert_camera_y": "off" }
     },
     {
-      "id": "hd_rumble", "label": "HD Rumble", "group": "Controls", "in": "controllers",
+      "id": "rumble_strength", "label": "Rumble", "group": "Controls", "in": "controllers",
+      "help": "How strongly controllers vibrate.",
+      "choices": [
+        { "label": "Off", "set": { "general/rumble_strength": "0.00", "general/rumble": "on" } },
+        { "label": "25 %", "set": { "general/rumble_strength": "0.25", "general/rumble": "on" } },
+        { "label": "50 %", "set": { "general/rumble_strength": "0.50", "general/rumble": "on" } },
+        { "label": "75 %", "set": { "general/rumble_strength": "0.75", "general/rumble": "on" } },
+        { "label": "100 %", "set": { "general/rumble_strength": "1.00", "general/rumble": "on" } }
+      ],
+      "defaults": { "general/rumble_strength": "1.00", "general/rumble": "on" }
+    },
+    {
+      "id": "hd_rumble", "label": "HD rumble", "group": "Controls", "in": "controllers",
       "help": "DualSense HD Rumble translation via RenHDrum (USB and Bluetooth). Off falls back to standard rumble.",
       "choices": [
-        { "label": "On", "set": { "general/hd_rumble": "on" } },
-        { "label": "Off", "set": { "general/hd_rumble": "off" } }
+        { "label": "Off", "set": { "general/hd_rumble": "off" } },
+        { "label": "On", "set": { "general/hd_rumble": "on" } }
       ],
       "defaults": { "general/hd_rumble": "on" }
+    },
+    {
+      "id": "input", "label": "Input devices", "group": "Controls", "in": "controllers",
+      "help": "Controllers, keyboard and mouse, or both together.",
+      "choices": [
+        { "label": "Both", "set": { "general/input": "both" } },
+        { "label": "Keyboard only", "set": { "general/input": "keyboard" } },
+        { "label": "Controller only", "set": { "general/input": "controller" } }
+      ],
+      "defaults": { "general/input": "both" }
+    },
+    {
+      "id": "mouse_camera", "label": "Mouse camera", "group": "Controls", "in": "controllers",
+      "help": "The mouse turns the camera, as the right stick does.",
+      "choices": [
+        { "label": "Off", "set": { "keyboard/mouse_camera": "off" } },
+        { "label": "Right stick", "set": { "keyboard/mouse_camera": "stick" } },
+        { "label": "On", "set": { "keyboard/mouse_camera": "on" } }
+      ],
+      "defaults": { "keyboard/mouse_camera": "on" }
+    },
+    {
+      "id": "mouse_invert_y", "label": "Mouse invert Y", "group": "Controls", "in": "controllers",
+      "help": "Flip the mouse's up and down for the right stick.",
+      "choices": [
+        { "label": "Off", "set": { "keyboard/mouse_invert_y": "off" } },
+        { "label": "On", "set": { "keyboard/mouse_invert_y": "on" } }
+      ],
+      "defaults": { "keyboard/mouse_invert_y": "off" }
     },
     {
       "id": "language", "label": "Language", "group": "General",
@@ -498,6 +550,49 @@
       "defaults": { "language": "auto" }
     },
     {
+      "id": "frame_time_overlay", "label": "Performance overlay", "group": "General",
+      "help": "Frame rate and frame time at the top right of the picture.",
+      "choices": [
+        { "label": "Off", "set": { "frame_time_overlay": "off" } },
+        { "label": "On", "set": { "frame_time_overlay": "on" } }
+      ],
+      "defaults": { "frame_time_overlay": "off" }
+    },
+    {
+      "id": "audio_output", "label": "Audio output", "group": "General",
+      "help": "5.1 surround sends the game's own 5.1 mix to a 5.1 or 7.1 output. Stereo lets the game mix down to two channels.",
+      "choices": [
+        { "label": "Stereo", "set": { "audio_output": "stereo" } },
+        { "label": "Surround (5.1)", "set": { "audio_output": "surround" } }
+      ],
+      "defaults": { "audio_output": "stereo" }
+    },
+    {
+      "id": "volume", "label": "Volume", "group": "General",
+      "help": "100 % is the game's own level. Above it the loudest passages can distort.",
+      "choices": [
+        { "label": "Muted", "set": { "volume": "0" } },
+        { "label": "25 %", "set": { "volume": "25" } },
+        { "label": "50 %", "set": { "volume": "50" } },
+        { "label": "75 %", "set": { "volume": "75" } },
+        { "label": "100 %", "set": { "volume": "100" } },
+        { "label": "125 %", "set": { "volume": "125" } },
+        { "label": "150 %", "set": { "volume": "150" } },
+        { "label": "175 %", "set": { "volume": "175" } },
+        { "label": "200 %", "set": { "volume": "200" } }
+      ],
+      "defaults": { "volume": "100" }
+    },
+    {
+      "id": "hud", "label": "HUD", "group": "General",
+      "help": "Off hides health, money and the map in the story. Menus, button prompts and talk stay.",
+      "choices": [
+        { "label": "On", "set": { "hud": "on" } },
+        { "label": "Off", "set": { "hud": "off" } }
+      ],
+      "defaults": { "hud": "on" }
+    },
+    {
       "id": "scarescraper_timer", "label": "ScareScraper timer", "group": "General",
       "help": "Off stops the floor clock in ScareScraper, for a run without time pressure. A floor still ends when its goal is met. In a room with other PCs, the host's setting is the room's.",
       "choices": [
@@ -519,9 +614,9 @@
       "id": "multiplayer", "label": "Multiplayer", "group": "General",
       "help": "Online ScareScraper through ScareScraper > Local Wireless. Steam uses Steam Lobbies and Valve SDR relay (needs libsteam_api beside the game); LAN uses local UDP broadcast.",
       "choices": [
+        { "label": "Off", "set": { "multiplayer": "off" } },
         { "label": "Steam", "set": { "multiplayer": "steam" } },
-        { "label": "LAN", "set": { "multiplayer": "lan" } },
-        { "label": "Off", "set": { "multiplayer": "off" } }
+        { "label": "LAN", "set": { "multiplayer": "lan" } }
       ],
       "defaults": { "multiplayer": "steam" }
     },
@@ -534,31 +629,6 @@
         { "label": "Private", "set": { "steam_lobby_privacy": "private" } }
       ],
       "defaults": { "steam_lobby_privacy": "friends" }
-    },
-    {
-      "id": "audio_output", "label": "Audio output", "group": "General",
-      "help": "5.1 surround sends the game's own 5.1 mix to a 5.1 or 7.1 output. Stereo lets the game mix down to two channels.",
-      "choices": [
-        { "label": "Stereo", "set": { "audio_output": "stereo" } },
-        { "label": "5.1 surround", "set": { "audio_output": "surround" } }
-      ],
-      "defaults": { "audio_output": "stereo" }
-    },
-    {
-      "id": "volume", "label": "Volume", "group": "General",
-      "help": "100 % is the game's own level. Above it the loudest passages can distort.",
-      "choices": [
-        { "label": "Muted", "set": { "volume": "0" } },
-        { "label": "25 %", "set": { "volume": "25" } },
-        { "label": "50 %", "set": { "volume": "50" } },
-        { "label": "75 %", "set": { "volume": "75" } },
-        { "label": "100 %", "set": { "volume": "100" } },
-        { "label": "125 %", "set": { "volume": "125" } },
-        { "label": "150 %", "set": { "volume": "150" } },
-        { "label": "175 %", "set": { "volume": "175" } },
-        { "label": "200 %", "set": { "volume": "200" } }
-      ],
-      "defaults": { "volume": "100" }
     }
   ]
 }

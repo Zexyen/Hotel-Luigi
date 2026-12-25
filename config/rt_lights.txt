@@ -1,6 +1,6 @@
 # Lights placed by hand for path tracing without the baked light (HL_RAY_TRACING=1 HL_RT_BAKE=0 HL_RT_LIGHTS=<this file>).
 # For rooms that LM3 lights with baked light alone: no lamp of the game's stands where their light comes from.
-# The format is in runtime/nvn_vk_rt.c (rt_rooms_load). World space: z is up; HL_RT_LAMPLOG=1 prints the game's own lamps and the camera.
+# The format is in affogato/runtime/nvn_vk_rt.c (rt_rooms_load). World space: z is up; HL_RT_LAMPLOG=1 prints the game's own lamps and the camera.
 # F7 in the game opens the light editor: the numpad moves and tunes these lights where they stand, F7 again saves this file (the old one as .bak).
 #   room <name> <x y z of one of the game's fixed lamps there> [up to three more lamps: any of them lights the room]
 #   point <x y z> <r g b> <reach>

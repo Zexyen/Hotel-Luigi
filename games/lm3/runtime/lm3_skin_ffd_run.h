@@ -1,5 +1,5 @@
 /* The loops of the 4x4x4 cubic Bezier FFD lattice CPU skinning jobs (main+0x520aa0 with AABB, main+0x5f24f0 without AABB;
- * Gooigi's squishy body deformation, issue #208). Included once per kind of CPU (SSE + FMA and SSE2 via hl_fmadd_ps_soft).
+ * Gooigi's squishy body deformation, issue #208). Included once per kind of CPU (SSE + FMA and SSE2 via ag_fmadd_ps_soft).
  * Each vertex is skinned by 1..4 bones into lattice space, then the 4x4x4 Bernstein lattice (48 vec4s = 16 (X,Y,Z) triples)
  * is evaluated at both p and q = p + 0.01*n so out_pos = L(p) and out_normal = L(q) - L(p), matching the lifted NEON
  * operation order bit for bit. */

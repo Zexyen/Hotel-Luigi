@@ -1,6 +1,6 @@
 /* Discord Rich Presence for Luigi's Mansion 3: the floor, the room and the money, read from the game every 5 s and sent
  * to a running Discord when they changed. Nothing happens without a Discord application ID (APP_ID, or
- * HL_DISCORD_APP_ID=<id>); HL_DISCORD=0 switches it off. No Discord running: a new try every 30 s.
+ * AG_DISCORD_APP_ID=<id>); AG_DISCORD=0 switches it off. No Discord running: a new try every 30 s.
  *
  * What is read (main 79e5950f, offsets from its base):
  *   - money: UserProfileManager (pointer at +0x19d0940) +0x38f8, the u32 the save writes as mMoneyBalance.
@@ -141,7 +141,7 @@ void lm3_presence_tick(Ctx *c) {
     uint64_t now = GetTickCount64();
     if (now < next) return;
     next = now + 5000;
-    if (!id) { const char *off = getenv("HL_DISCORD"), *e = getenv("HL_DISCORD_APP_ID"); id = off && !atoi(off) ? "" : e ? e : APP_ID; started = (long long)time(NULL); }
+    if (!id) { const char *off = getenv("AG_DISCORD"), *e = getenv("AG_DISCORD_APP_ID"); id = off && !atoi(off) ? "" : e ? e : APP_ID; started = (long long)time(NULL); }
     if (!*id || strspn(id, "0123456789") != strlen(id)) return;
     char what[512], json[900];
     describe(c, what, sizeof what);

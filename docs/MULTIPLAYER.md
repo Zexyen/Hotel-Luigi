@@ -10,7 +10,7 @@ Hotel-Luigi bridges *Luigi's Mansion 3*'s built-in **ScareScraper Local Wireless
 
 On Nintendo Switch, ScareScraper Local Wireless supports up to **4 consoles (8 players)** over an ad-hoc virtual LAN (`nn::ldn`) carrying PIA UDP datagrams (`nn::socket`). Hotel-Luigi implements this layer natively in the runtime:
 
-- **Steamworks transport (`runtime/steam_flat.h`, `runtime/mp_net.c`):**
+- **Steamworks transport (`affogato/runtime/steam_flat.h`, `affogato/runtime/mp_net.c`):**
   - Dynamically loads `libsteam_api.so` (Linux), `steam_api64.dll` (Windows), or `libsteam_api.dylib` (macOS) at runtime via the flat C API (`SteamAPI_ManualDispatch_*`) — no proprietary Steamworks binaries or headers are bundled in this GPL-3.0 repository.
   - Defaults to Steam AppID **480 (Spacewar)**, configurable via `steam_appid` in `config/graphics.ini` or `HL_STEAM_APPID`.
   - Uses `ISteamMatchmaking` lobbies filtered by `hl_game = lm3_140` (so Hotel-Luigi rooms never mix with other Spacewar lobbies) and stores a compact Base64 snapshot of `nn::ldn::NetworkInfo` + `AdvertiseData` in lobby metadata.
@@ -51,8 +51,8 @@ On Nintendo Switch, ScareScraper Local Wireless supports up to **4 consoles (8 p
 |---|---|---|---|
 | `multiplayer` | `steam` | `HL_MULTIPLAYER` | `steam`, `lan`, or `off` (applies live) |
 | `steam_lobby_privacy` | `friends` | — | `friends`, `public`, or `private` (applies live) |
-| `steam_appid` | `480` | `HL_STEAM_APPID` | Steam AppID (`480` = Spacewar; applies at next start) |
-| `lan_port` | `39876` | `HL_LAN_PORT` | Base UDP port for LAN discovery & transport |
+| `steam_appid` | `auto` | `HL_STEAM_APPID` | Steam AppID (`auto` = `480`, Spacewar; applies at next start) |
+| `lan_port` | `auto` | `HL_LAN_PORT` | Base UDP port for LAN discovery & transport (`auto` = `39876`) |
 | `lan_host` | *(empty)* | `HL_LAN_HOST` | Optional direct LAN host (`ip` or `ip:port`) |
 | — | — | `HL_STEAM_API` | Explicit path to `libsteam_api.so` / `steam_api64.dll` |
 | — | — | `HL_JOIN_LOBBY` | Pre-queue a Steam lobby code / ID at startup |
@@ -62,16 +62,14 @@ On Nintendo Switch, ScareScraper Local Wireless supports up to **4 consoles (8 p
 Run the standalone unit and 2-process end-to-end LAN LDN + virtual UDP test (no game dump required):
 
 ```sh
-clang -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -DMP_NET_STANDALONE -D'__declspec(x)=' \
-  -Iruntime/posix -Iruntime tests/mp_net_test.c runtime/mp_net.c runtime/plat_posix.c \
-  -lpthread -ldl -o /tmp/mp_net_test && /tmp/mp_net_test
+affogato/tests/run.sh mp_net
 ```
 
 ---
 
 ## Story Co-op & ScreamPark Online Plan (Roadmap)
 
-Unlike ScareScraper, *Luigi's Mansion 3*'s **Story Co-op** (Luigi + Gooigi, 2P) and **ScreamPark** (2–8P) contain **no built-in netcode** in the Switch binary: both modes render a single shared screen and read local controllers through `nn::hid::GetNpadState` (`runtime/nnhid.c`) after `ShowControllerSupport`.
+Unlike ScareScraper, *Luigi's Mansion 3*'s **Story Co-op** (Luigi + Gooigi, 2P) and **ScreamPark** (2–8P) contain **no built-in netcode** in the Switch binary: both modes render a single shared screen and read local controllers through `nn::hid::GetNpadState` (`affogato/runtime/nnhid.c`) after `ShowControllerSupport`.
 
 Because `mp_net` now provides Steam Lobbies, invites, and Valve SDR peer messaging, online support for Story Co-op and ScreamPark splits cleanly into two tiers:
 
@@ -79,11 +77,11 @@ Because `mp_net` now provides Steam Lobbies, invites, and Valve SDR peer messagi
 
 Best fit for **ScreamPark (2–8P)** and **drop-in Story Co-op (2P)** with zero gameplay desync risk:
 
-1. **Virtual Remote Npad Injection (`runtime/nnhid.c` + `runtime/mp_net.c`):**
+1. **Virtual Remote Npad Injection (`affogato/runtime/nnhid.c` + `affogato/runtime/mp_net.c`):**
    - Add a `MP_STEAM_CH_HID` (channel 2) unreliable-no-nagle stream carrying compact 40-byte `NpadFullKeyState` + gyro/accel snapshots at the host's frame rate (~60–120 Hz) plus rumble feedback back to the client.
    - Register each joined Steam lobby peer as a virtual controller slot in `nnhid.c` so `ShowControllerSupport` (Story Co-op 2P and ScreamPark 2–8P) immediately sees remote players as connected pads.
 2. **Low-Latency Frame & Audio Stream (reusing linked FFmpeg + Steam SDR):**
-   - Host captures the finished Vulkan swapchain frame (`runtime/nvn_vk.c` post-present hook) and the SDL mixed audio buffer (`runtime/nnaudio.c`), encodes low-latency H.264/HEVC via FFmpeg (`libavcodec`, already linked by the runtime; hardware NVENC/VAAPI/VideoToolbox with `ultrafast` software fallback), and streams frames to lobby peers over `ISteamNetworkingSockets`.
+   - Host captures the finished Vulkan swapchain frame (`affogato/runtime/nvn_vk.c` post-present hook) and the SDL mixed audio buffer (`affogato/runtime/nnaudio.c`), encodes low-latency H.264/HEVC via FFmpeg (`libavcodec`, already linked by the runtime; hardware NVENC/VAAPI/VideoToolbox with `ultrafast` software fallback), and streams frames to lobby peers over `ISteamNetworkingSockets`.
    - Client instances in "Join Story / ScreamPark" mode display the decoded video/audio stream in the Hotel-Luigi window and forward their local pad/keyboard input on `MP_STEAM_CH_HID`.
    - *(Note: Steam Remote Play Together also works out-of-the-box today when Hotel-Luigi is launched via Steam with `--play`.)*
 
