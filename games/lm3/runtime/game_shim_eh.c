@@ -1,6 +1,7 @@
 /* The game's side of the shim: affogato/runtime/game_shim_eh.h has the shared part and every variable the runtime imports. */
 #include "game_shim_eh.h"
 #include "ss_timer.h"
+#include <stdlib.h>
 
 /* Host versions of game functions go here: the lifter sends the direct calls of an address listed in HOST_OVERRIDES
  * (../agbuild/mod.rs) to h_<name>(Ctx *c), defined in this file, and so does the function table (calls through a pointer). */
