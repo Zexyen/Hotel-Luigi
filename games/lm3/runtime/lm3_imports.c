@@ -9,6 +9,7 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "gfx_options.h"
+#include "game_options.h"
 #include "plat.h"
 #include "mp_net.h"
 
@@ -94,7 +95,7 @@ __declspec(dllimport) extern volatile int game_ss_timer_off;      /* graphics.in
 __declspec(dllimport) extern volatile int game_ss_traps_off;      /* graphics.ini scarescraper_traps = off (#188; game_shim_eh.c h_trap_release_secs) */
 static void hud_option_tick(Ctx *c) {
     static int was = -1;
-    int now = gfx_options()->hide_hud;
+    int now = !game_switch(GAME_SWITCH_HUD);
     game_hide_hud = now;
     if (was >= 0 && now != was && game_hud_obj) {
         uint64_t m = *(uint64_t *)(uintptr_t)(GUEST_BASE + 0x1cea920);
@@ -112,8 +113,8 @@ static void hid_GetNpadState_tick(Ctx *c) {
     if (id) return;
     hud_option_tick(c);
     int alone = mp_node_count() < 2;      /* traps: only for a room of this PC alone, they'd change the run for others */
-    game_ss_timer_off = gfx_options()->ss_timer_off && (alone || mp_is_host());      /* the host's clock is the room's */
-    game_ss_traps_off = gfx_options()->ss_traps_off && alone;
+    game_ss_timer_off = !game_switch(GAME_SWITCH_SS_TIMER) && (alone || mp_is_host());      /* the host's clock is the room's */
+    game_ss_traps_off = !game_switch(GAME_SWITCH_SS_TRAPS) && alone;
     lm3_presence_tick(c);
     if (lm3_debug_on() && lm3_debug_tick(c, *(uint64_t *)(uintptr_t)(out + 8))) memset((void *)(uintptr_t)(out + 8), 0, 0x18);      /* buttons and sticks, as nnhid.c pad_gate */
 }
@@ -169,10 +170,10 @@ static const ImportDef lm3_imports[] = {
 static void set_const(uint64_t off, float was, float now, const char *what) {
     float *p = (float *)(uintptr_t)(GUEST_BASE + off);
     if (*p != was) { printf("lm3: %s: main+0x%llx is %g, not %g: left alone\n", what, (unsigned long long)off, *p, was); return; }
-    void *page = (void *)((uintptr_t)p & ~(uintptr_t)0xfff);      /* read-only by now (hostrt.c), unless HL_NO_PROTECT */
+    void *page = (void *)((uintptr_t)p & ~(uintptr_t)0xfff);      /* read-only by now (hostrt.c), unless AG_NO_PROTECT */
     plat_protect(page, 0x1000, PLAT_RW);
     *p = now;
-    if (!getenv("HL_NO_PROTECT")) plat_protect(page, 0x1000, PLAT_RO);
+    if (!getenv("AG_NO_PROTECT")) plat_protect(page, 0x1000, PLAT_RO);
     printf("lm3: %s: main+0x%llx %g -> %g\n", what, (unsigned long long)off, was, now);
 }
 /* Retail Luigi's Mansion 3 (v1.4.0) asset bug workaround (GitHub issue #67):
@@ -271,8 +272,8 @@ static void lm3_hook_flashlight_morph_job(void) {
  * p + 0.01*n). The lifted NEON keeps the vector registers in Ctx and invokes scalar fmaf() four times per FMLA — over 400
  * scalar calls per vertex in the FFD jobs, which stalls one worker core for 30+ ms on pre-FMA3 CPUs (and ~1.4 ms even on a
  * 7800X3D) while the other threads spin on the job group. These native jobs run the same operations in the same order in
- * SSE + FMA (or SSE2 with hl_fmadd_ps_soft through doubles on CPUs without FMA3, soft_fmaf.h), so every output word and
- * AABB float matches bit for bit (HL_SKIN_CHECK=1 compares against the lifted functions on every job; HL_SKIN_NATIVE=0
+ * SSE + FMA (or SSE2 with ag_fmadd_ps_soft through doubles on CPUs without FMA3, soft_fmaf.h), so every output word and
+ * AABB float matches bit for bit (AG_SKIN_CHECK=1 compares against the lifted functions on every job; AG_SKIN_NATIVE=0
  * keeps the lifted ones). */
 #define LM3_SKIN_VTABLE_OFF          0x16c0ba8ULL
 #define LM3_SKIN_FN_OFF              0x5ae930ULL
@@ -337,7 +338,7 @@ static inline float ffd_hsum_addp(__m128 d) {              /* (d2 + d3) + (d0 + 
 #define SKIN_FFD_RUN     skin_ffd_run_sse2
 #define SKIN_FFD_AABB_RUN skin_ffd_aabb_run_sse2
 #define SKIN_ATTR
-#define SK_FMA(a, s, acc) hl_fmadd_ps_soft((a), (s), (acc))
+#define SK_FMA(a, s, acc) ag_fmadd_ps_soft((a), (s), (acc))
 #include "lm3_skin_run.h"
 #include "lm3_skin_ffd_run.h"
 typedef void (*SkinRunFn)(uint64_t job, float *out_base, float *aabb_out);
@@ -410,9 +411,9 @@ static int lm3_patch_skin_slot(uint64_t vt_off, uint64_t fn_off, const char *nam
     return 1;
 }
 static void lm3_hook_skin_job(void) {
-    const char *e = getenv("HL_SKIN_NATIVE"), *k = getenv("HL_SKIN_CHECK");
-    if (e && !atoi(e)) { printf("lm3: CPU skinning: the lifted function (HL_SKIN_NATIVE=0)\n"); return; }
-    int fma = hl_has_fma3() && !getenv("HL_NO_FMA3") && !(e && atoi(e) == 2);     /* HL_SKIN_NATIVE=2 (test): the SSE2 job on a CPU with FMA3 */
+    const char *e = getenv("AG_SKIN_NATIVE"), *k = getenv("AG_SKIN_CHECK");
+    if (e && !atoi(e)) { printf("lm3: CPU skinning: the lifted function (AG_SKIN_NATIVE=0)\n"); return; }
+    int fma = ag_has_fma3() && !getenv("AG_NO_FMA3") && !(e && atoi(e) == 2);     /* AG_SKIN_NATIVE=2 (test): the SSE2 job on a CPU with FMA3 */
     g_skin_check = k && atoi(k);
     if (fma) {
         g_skin_run          = skin_run;
@@ -426,7 +427,7 @@ static void lm3_hook_skin_job(void) {
     n += lm3_patch_skin_slot(LM3_SKIN_FFD_AABB_VTABLE_OFF, LM3_SKIN_FFD_AABB_FN_OFF, "lm3_skin_ffd_aabb_job", lm3_skin_ffd_aabb_job);
     n += lm3_patch_skin_slot(LM3_SKIN_FFD_VTABLE_OFF,      LM3_SKIN_FFD_FN_OFF,      "lm3_skin_ffd_job",      lm3_skin_ffd_job);
     if (n) printf("lm3: CPU skinning: %d native jobs (%s)%s\n", n, fma ? "SSE + FMA" : "SSE2, this CPU has no FMA3",
-                  g_skin_check ? "; TEST: every job checked against the lifted function (HL_SKIN_CHECK)" : "");
+                  g_skin_check ? "; TEST: every job checked against the lifted function (AG_SKIN_CHECK)" : "");
 }
 #else
 static void lm3_hook_skin_job(void) { printf("lm3: CPU skinning: the lifted function (the native one is SSE + FMA, x86-64 only)\n"); }

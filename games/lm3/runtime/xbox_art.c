@@ -3,7 +3,6 @@
 #include <math.h>
 #include <stddef.h>
 #include "xbox_art.h"
-#include "rebind.h"
 #include "art/xbox_art.h"
 
 static const uint8_t ART[] = {

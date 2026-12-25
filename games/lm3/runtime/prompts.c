@@ -27,7 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "nnpad.h"
-#include "rebind.h"
+#include "prompts.h"
 #include "hostrt.h"
 #define SS 12                                               /* the game's prompts are 68 texels across: 3.7 subsamples a texel */
 #include "prompt_art.h"
@@ -37,7 +37,15 @@
 
 int nnpad_mouse_cfg(float *sens, int *invert);              /* nnpad_sdl.c */
 void nvn_gl_memory_written(uint64_t addr, uint64_t size);
-void prompts_tick(void);
+
+/* nvn_gl.c's hooks for a prompt picture that is told apart at its upload: this game's are painted in their own memory (prompts_texture) */
+int prompts_identify(int nvn_format, int w, int h, int levels, int layers, size_t data_size, const uint8_t *swizzled) {
+    (void)nvn_format; (void)w; (void)h; (void)levels; (void)layers; (void)data_size; (void)swizzled;
+    return 0;
+}
+uint64_t prompts_state_key(int atlas_id) { (void)atlas_id; return 0; }
+int prompts_needs_rgba_patch(int atlas_id) { (void)atlas_id; return 0; }
+void prompts_patch(int atlas_id, uint8_t *linear_rgba, int w, int h, int nvn_format) { (void)atlas_id; (void)linear_rgba; (void)w; (void)h; (void)nvn_format; }
 
 #define FMT_BC3 0x44
 enum { DOTS = 0, DOT_R, DOT_B, DOT_T, DOT_L, G_A, G_B, G_X, G_Y, G_L, G_R, G_ZL, G_ZR, G_SL, G_SR, G_DPAD, G_UP, G_DOWN, G_LEFT, G_RIGHT,
@@ -781,8 +789,10 @@ void prompts_tick(void) {
     int in_play = prompts_in_play();
     int family = nnpad_button_prompts(), by_letter = family > 1 && family < 4 && nnpad_prompts_by_letter(), any = 0;
     if (family == 3 && nnpad_xbox_coloured()) family = XBOX_COLOURED;
-    uint8_t rb[16];
-    int has_rb = family != 4 && in_play && nnpad_bind_live() && nnpad_bind_get(rb) && rb_valid(rb) && !rb_is_default(rb);
+    uint8_t rb[16];                                            /* the pad's button for each of the game's (Controls > Button bindings) */
+    int has_rb = 0;
+    for (int i = 0; i < 16; i++) { int p = nnpad_pad_prompt_button(i); rb[i] = (uint8_t)(p < 0 ? i : p); has_rb |= rb[i] != i; }
+    has_rb = has_rb && family != 4 && in_play;
     uint64_t sig = (uint64_t)(by_letter + has_rb * 4) + 1;
     if (has_rb) for (int i = 0; i < 16; i++) sig = sig * 31 + rb[i];
     if (family == 4) { for (int i = 0; i < KB_N; i++) sig = sig * 31 + (uint64_t)nnpad_kb_vk(i); sig = sig * 2 + (uint64_t)nnpad_mouse_cfg(NULL, NULL); }

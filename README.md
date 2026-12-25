@@ -82,60 +82,53 @@ The game is not distributed here in any form, and will not be. Do not ask for it
 
 ### Using a standalone release
 
-Release archives bundle everything needed to build and play (the launcher, `hlbuild`, the prebuilt runtime, `clang`,
+Release archives bundle everything needed to build and play (the launcher, `agbuild`, the prebuilt runtime, `clang`,
 and `lld`), so no compiler or Python installation is required.
 
 1. Download the archive for your OS from the [releases page](https://github.com/Zexyen/Hotel-Luigi/releases):
    - **Windows:** unpack the `.zip` and run `hotel-luigi-game.exe`.
    - **Linux:** unpack the `.tar.gz` and run `./hotel-luigi-game`, or run the `.AppImage` directly.
-2. Point the launcher at your extracted dump folder and start the build. The build has five stages (compiling is the
+2. Choose your copy in the launcher (`.nup`, `.xci` / `.nsp`, or the extracted dump folder) and start the build. The build has five stages (compiling is the
    longest) and is resumable—closing the launcher keeps completed work.
 3. Once built, play directly from the launcher (or pass `--play` to skip the launcher screens, e.g. for Steam or
    Playnite shortcuts). Settings, mods, and self-updates are available in the launcher (turn off *Settings → General →
    Check for updates*, or set `check_updates = off` in `config/launcher.ini`, to skip update checks and launch
    straight into the game with `--play`).
 
-> **Building from `.xci` / `.nsp` packages without RecompLauncher:** the launcher's setup screen currently takes an
-> extracted dump folder. To build from packages, run the headless prepare step once from a terminal in the release
-> folder, then start the launcher as usual:
->
-> ```sh
-> # Linux (or run the .AppImage with the same flags)
-> ./hotel-luigi-game --prepare --dump=game.xci --update=update.nsp --keys=prod.keys
->
-> # Windows
-> hotel-luigi-game.exe --prepare --dump=game.xci --update=update.nsp --keys=prod.keys
-> ```
-
 ### Where files are stored
 
 - **Unpacked release folder:** the build (~8–9 GB including game data), `config/`, `mods/`, saves (`build/userdata`),
   caches, and logs (`build/run`) live inside the release folder.
-- **Linux `.AppImage`:** when run directly as a single file, writable data is stored in `~/.local/share/hotel-luigi`.
-- **Custom location:** pass `--data <folder>` (or set `HL_DATA=<folder>`) every time you start the launcher to keep all
-  writable files in that folder instead.
+- **Linux `.AppImage`:** unpacks itself into `~/.local/share/hotel-luigi` and runs, builds and updates itself there.
+- **Custom location:** pass `--data <folder>` (or set `HL_DATA=<folder>`) every time you start the launcher to keep
+  settings, saves, logs and shader caches in that folder instead. The built game stays where it is.
 
 ## Build from source
 
 **Requirements:** Rust, `clang` and `lld`, CMake (3.20+), Ninja, and development packages for SDL3 (3.2+), FreeType,
 Vulkan headers (1.3+), glslang, FFmpeg, and OpenGL. On Windows, build with `llvm-mingw`.
 
+[Affogato](https://github.com/Zexyen/Affogato), the runtime, build tool and launcher Hotel Luigi shares with other ports, is
+a git submodule, so clone with it (in a clone made without it: `git submodule update --init`).
+
 ```sh
-# 1. Build the build tool
-cargo build --release --manifest-path tools/hlbuild/Cargo.toml
+# 1. Get the source and build the build tool
+git clone --recurse-submodules https://github.com/Zexyen/Hotel-Luigi
+cd Hotel-Luigi
+cargo build --release --manifest-path affogato/tools/agbuild/Cargo.toml
 
 # 2. Build the game from your dump (resumable; --status shows progress)
-tools/hlbuild/target/release/hlbuild setup --dump <dump>
+affogato/tools/agbuild/target/release/agbuild setup --dump <dump>
 # Or from packages:
-# tools/hlbuild/target/release/hlbuild setup --dump <game.xci|nsp> --update <update.nsp> --keys <prod.keys>
+# affogato/tools/agbuild/target/release/agbuild setup --dump <game.xci|nsp> --update <update.nsp> --keys <prod.keys>
 
 # 3. Build the launcher (fetches RmlUi 6.3, or pass -DRMLUI_SOURCE_DIR=<path> offline) and start it
-cmake -S launcher -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S affogato/launcher -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/launcher
 build/hotel-luigi-game
 ```
 
-`hlbuild setup` runs these steps in order, writing per-step logs to `build/logs/`:
+`agbuild setup` runs these steps in order, writing per-step logs to `build/logs/`:
 
 | Step | What it does |
 |---|---|
@@ -147,15 +140,14 @@ build/hotel-luigi-game
 | `lift` | Translates ARM64 code to C (`build/gen_eh/`) |
 | `compile` | Compiles lifted C files (the longest step) |
 | `link` | Links the game library and, in a source checkout, builds the runtime |
-| `check` | Reserved / skipped (see `tools/lifter-check/` for the developer Unicorn check) |
+| `check` | Reserved / skipped (see `affogato/tools/lifter-check/` for the developer Unicorn check) |
 
-Useful `hlbuild setup` options:
+Useful `agbuild setup` options:
 
 - `--from <step>` reruns from `<step>` onward; `--only <step>` runs just that step; `--status` prints completed steps.
-- After editing `runtime/` or `games/lm3/runtime/`, run `--from link` (or `hlbuild link`) to rebuild the runtime
-  directly—a plain `setup` either reruns from `tables` (for `runtime/` changes) or does not detect `games/lm3/runtime/`
-  changes.
-- `--accept-licenses nvidia,amd,intel` downloads the vendors' upscaler files before the build (as `hlbuild runtimes` does): NVIDIA
+- After editing `affogato/runtime/` or `games/lm3/runtime/`, run `--from link` (or `agbuild link`) to rebuild the runtime
+  directly.
+- `--accept-licenses nvidia,amd,intel` downloads the vendors' upscaler files before the build (as `agbuild runtimes` does): NVIDIA
   DLSS (Windows and Linux), AMD FSR 4 and Intel XeSS (Windows), each from the vendor's GitHub at one pinned commit, checked against
   its SHA-256 and put beside the game. A failed download is a warning and the build goes on.
 - `--move-dump` moves RomFS into `targets/` instead of hard-linking or copying it.
@@ -165,26 +157,26 @@ Useful `hlbuild setup` options:
 
 | Path | What |
 |---|---|
-| [`tools/hlbuild/`](tools/hlbuild) | Rust build tool: package unpacking, dump verification, NSO-to-ELF, mod patching, ARM64 lifter, compile, link |
-| [`runtime/`](runtime) | Native runtime: OS/SDK services, NVN-to-Vulkan renderer, audio, input, and the in-game PC settings menu |
-| [`games/lm3/`](games/lm3) | Game-specific code: supported version hashes, patches, imports, button prompts, debug menu, Discord presence |
-| [`launcher/`](launcher) | Desktop launcher (C++, SDL3 + RmlUi) |
+| [`games/lm3/`](games/lm3) | What is true of this game only: its names and settings (`runtime/project.h`), supported version hashes and patches (`agbuild/mod.rs`), SDK lift roots (`lifter/`), imports, button prompts, debug menu and Discord presence (`runtime/`), the launcher's screens and icon (`launcher/`) |
+| `affogato/` | [Affogato](https://github.com/Zexyen/Affogato) at a released version: the build tool (`tools/agbuild`: package unpacking, dump verification, mod patching, ARM64 lifter, compile, link), the native runtime (`runtime/`: OS/SDK services, NVN-to-Vulkan renderer, audio, input, in-game settings menu) and the desktop launcher (`launcher/`) |
 | [`config/`](config) | Default `graphics.ini` and `controllers.ini` (every key is documented inline) |
-| [`tests/`](tests) | Standalone runtime unit tests (no game dump needed) |
-| [`tools/lifter-check/`](tools/lifter-check) | Developer verification of the ARM64 lifter against Unicorn |
-| [`scripts/`](scripts) | Headless scripted playtest and Ghidra export scripts |
+| [`tests/`](tests) | Tests of the game's own hooks; Affogato tests the shared code |
+| [`scripts/`](scripts) | Headless scripted playtest |
 | [`docs/TESTING.md`](docs/TESTING.md) | Test matrix, debug menu (`LM3_DEBUG=1`), and pass criteria |
+
+A fix to the shared code goes to Affogato first and comes here with its next version: check that version out in `affogato/`,
+set the same one in `.github/workflows/release.yml`, and commit both.
 
 ## Testing
 
 Without a game dump:
 
 ```sh
-cargo test --release --manifest-path tools/hlbuild/Cargo.toml
+cargo test --release --manifest-path affogato/tools/agbuild/Cargo.toml
 ```
 
-Additional standalone C tests in `tests/` and the Unicorn lifter check in `tools/lifter-check/` are listed in
-[`.github/workflows/hlbuild.yml`](.github/workflows/hlbuild.yml).
+The game's own C test is in `tests/`; [`.github/workflows/tests.yml`](.github/workflows/tests.yml) runs both. Affogato's
+own tests are `affogato/tests/run.sh`.
 
 With a built game, `scripts/playtest.sh <name> 300` runs a headless scripted playthrough from the title screen into the
 hotel lobby and reports frame times and screenshots. See [docs/TESTING.md](docs/TESTING.md) for the full test matrix and
@@ -192,9 +184,9 @@ pass criteria.
 
 ## Credits and licence
 
-GPL-3.0 ([`LICENSE`](LICENSE)). The runtime and lifter descend from [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp)
+GPL-3.0 ([`LICENSE`](LICENSE)). Built on [Affogato](https://github.com/Zexyen/Affogato), whose runtime and lifter descend from [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp)
 by Denkishi, by way of B2recomp by [K0NL](https://github.com/K0NL) and
-[Witch Time](https://github.com/Zexyen/Witch-Time), whose shared base this repository is built on.
+[Witch Time](https://github.com/Zexyen/Witch-Time).
 [`NOTICE.md`](NOTICE.md) lists copied files, origins, licences, and third-party components.
 
 Not affiliated with or endorsed by Nintendo or Next Level Games. *Luigi's Mansion* is a trademark of Nintendo. This

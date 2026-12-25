@@ -1,0 +1,39 @@
+# Hotel Luigi's own checks: Affogato's build tool with this game's folder in it, and the ScareScraper timer. Affogato tests the
+# shared code itself; nothing of a dump is needed.
+name: Tests
+
+on:
+  pull_request:
+    paths: ['affogato', 'games/**', 'tests/**', 'recomplauncher.json', '.github/workflows/release.yml', '.github/workflows/tests.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: release.yml and affogato/ are at the same Affogato version
+        run: |
+          v=$(sed -n 's/.*uses: Zexyen\/Affogato\/.*@//p' .github/workflows/release.yml)
+          tag=$(git ls-remote https://github.com/Zexyen/Affogato "refs/tags/$v" "refs/tags/$v^{}" | tail -n 1 | cut -f 1)
+          echo "$v is $tag, affogato/ is $(git -C affogato rev-parse HEAD)"
+          test "$tag" = "$(git -C affogato rev-parse HEAD)"
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: The build tool with this game (affogato/tools/agbuild, games/lm3/agbuild)
+        run: cargo test --release --locked --manifest-path affogato/tools/agbuild/Cargo.toml
+
+      - name: ScareScraper timer off (games/lm3/runtime/ss_timer.h)
+        run: |
+          cc -O2 -Wall -Igames/lm3/runtime tests/ss_timer_test.c -lm -o "$RUNNER_TEMP/ss_timer_test"
+          "$RUNNER_TEMP/ss_timer_test"
