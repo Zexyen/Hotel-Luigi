@@ -97,11 +97,11 @@
     "0": "ok",
     "5": "The game's graphics couldn't start: it needs a GPU and driver with Vulkan 1.3. The log in Logs says what was missing."
   },
-  "saves": ["{install}/build/userdata"],
+  "saves": ["{data}/userdata"],
   "folders": {
     "game": [{ "path": "{install}/targets" }],
-    "saves": [{ "path": "{install}/build/userdata" }],
-    "logs": [{ "path": "{install}/build/run" }],
+    "saves": [{ "path": "{data}/userdata" }],
+    "logs": [{ "path": "{data}/logs" }],
     "mods": [{ "path": "{install}/mods" }]
   },
   "actions": [
@@ -110,8 +110,8 @@
     { "id": "logs", "label": "Logs", "help": "The game's logs from its last five runs, for a bug report.", "open": "logs" }
   ],
   "config": [
-    { "id": "main", "format": "ini", "file": [{ "path": "{install}/config/graphics.ini" }] },
-    { "id": "controllers", "format": "ini", "file": [{ "path": "{install}/config/controllers.ini" }] }
+    { "id": "main", "format": "ini", "file": [{ "path": "{data}/config/graphics.ini" }] },
+    { "id": "controllers", "format": "ini", "file": [{ "path": "{data}/config/controllers.ini" }] }
   ],
   "settings": [
     {
