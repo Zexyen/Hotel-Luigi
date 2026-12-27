@@ -102,6 +102,9 @@ and `lld`), so no compiler or Python installation is required.
 - **Linux `.AppImage`:** unpacks itself into `~/.local/share/hotel-luigi` and runs, builds and updates itself there.
 - **Custom location:** pass `--data <folder>` (or set `HL_DATA=<folder>`) every time you start the launcher to keep
   settings, saves, logs and shader caches in that folder instead. The built game stays where it is.
+- **RecompLauncher:** does the same with the `recompdata` folder inside the game's folder, so saves are in `recompdata/userdata`.
+  Up to v0.4.5 they were in `build/userdata`. To bring an older save over, close the game and copy `build/userdata/save` to
+  `recompdata/userdata/save` (this replaces the save that is there).
 
 ## Build from source
 
