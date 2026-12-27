@@ -276,3 +276,16 @@ void h_group_wait(Ctx *c) {
     const volatile uint32_t *pending = (const volatile uint32_t *)(uintptr_t)(c->x[19] + 8);
     while (__atomic_load_n(pending, __ATOMIC_ACQUIRE)) os_idle_poll();
 }
+
+/* The light state's interpolation f_7100403710(out x0, older step x1, newer step x2, t s0), run for each light drawn above
+ * 30 fps. In the first half of a step it takes "on" (state +0xa4, out +0xd8) and the light's index in the shadow requests
+ * (state +0xac, out +0xe0) from the older step. Switching a light off gives its request back and moves the last request
+ * into its place (0x710048a710), so for that half step the light was still drawn, with another light's shadow map: the
+ * lift's light flashed under its closed door. The requests are always the newer step's, so take both from there. */
+void f_7100403710(Ctx *c);
+void h_light_lerp(Ctx *c) {
+    uint64_t out = c->x[0], newer = c->x[2];
+    f_7100403710(c);
+    if (!*(const uint8_t *)(uintptr_t)(newer + 0xa4)) *(uint8_t *)(uintptr_t)(out + 0xd8) = 0;
+    *(uint32_t *)(uintptr_t)(out + 0xe0) = *(const uint32_t *)(uintptr_t)(newer + 0xac);
+}

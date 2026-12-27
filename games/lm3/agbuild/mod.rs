@@ -67,6 +67,9 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x7100442a40, "taa_jitter"),
     // RenderCamera::Update (f_710067b130): publish the main 3D scene camera's matrices to game_cam_ring for upscaling and frame generation
     (0x710067b130, "cam_update"),
+    // a light's state between two 30 Hz steps (reached through vtable 0x71016b70e0 only): off, and its shadow map, come from
+    // the newer step, else above 30 fps a light just switched off showed through the closed lift door for a frame
+    (0x7100403710, "light_lerp"),
     // the HUD's two "which state now" functions (reached through pointers only): graphics.ini hud = off sends story play
     // to the state the game itself uses before the save's mbHUDUnlocked is set (#118)
     (0x71000cf8f0, "hud_state_a"),
