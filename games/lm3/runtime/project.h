@@ -30,6 +30,8 @@
 #define GAME_SWITCHES(X) \
     X(HUD, "hud", "HUD", "Off hides health, money and the map in the story", \
       "Off: no health, money or map on screen in the story, for a clean picture. Menus, button prompts and talk stay.") \
+    X(MUSIC, "music", "Music", "Off mutes the music and keeps sound effects and voices", \
+      "Off: no background music in menus and play. Sound effects and voices stay, and cutscenes keep their own music.") \
     X(SS_TIMER, "scarescraper_timer", "ScareScraper timer", "Off stops the floor clock in ScareScraper", \
       "Off: the floor clock in ScareScraper stands still, for a run without time pressure. A floor still ends when its goal is met. In a room with other PCs, the host's setting is the room's.") \
     X(SS_TRAPS, "scarescraper_traps", "ScareScraper traps", "Off lets a solo player go from traps at once", \

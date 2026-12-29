@@ -599,6 +599,15 @@
       "defaults": { "hud": "on" }
     },
     {
+      "id": "music", "label": "Music", "group": "General",
+      "help": "Off: no background music in menus and play. Sound effects and voices stay, and cutscenes keep their own music.",
+      "choices": [
+        { "label": "On", "set": { "music": "on" } },
+        { "label": "Off", "set": { "music": "off" } }
+      ],
+      "defaults": { "music": "on" }
+    },
+    {
       "id": "scarescraper_timer", "label": "ScareScraper timer", "group": "General",
       "help": "Off stops the floor clock in ScareScraper, for a run without time pressure. A floor still ends when its goal is met. In a room with other PCs, the host's setting is the room's.",
       "choices": [
