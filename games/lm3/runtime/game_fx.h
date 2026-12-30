@@ -100,5 +100,12 @@ static int game_shadow_map(int format, int target, int w, int h, int layers) {
 #define GAME_FEEDBACK_SYNC 1                       /* light and particle draws read the depth and colour they are drawn over */
 #define GAME_BOOT_SHADERS 1                        /* about 5,300 programs before the first frame, no containers */
 #define GAME_INT_TEX_AHEAD 1                       /* light grids and packed G-buffers */
+/* What it draws with from the title to the lobby: 132 of 200 pipelines with one target in the first pass, 56 of 70 with two in the G-buffer's. */
+#define GAME_WARM_PASSES \
+    {1, 1, {VK_FORMAT_B10G11R11_UFLOAT_PACK32}, VK_FORMAT_D32_SFLOAT_S8_UINT}, \
+    {2, 2, {VK_FORMAT_R32_UINT, VK_FORMAT_R8G8B8A8_UINT}, VK_FORMAT_D32_SFLOAT_S8_UINT}, \
+    {2, 2, {VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_B10G11R11_UFLOAT_PACK32}, VK_FORMAT_D32_SFLOAT_S8_UINT}, \
+    {3, 3, {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM}, VK_FORMAT_UNDEFINED}, \
+    {0, 0, {0}, VK_FORMAT_D16_UNORM}
 #define GAME_FINISH_WAIT 0                         /* #128: it finishes the queue every frame and reads what the GPU wrote behind a fence; the wait cost a frame's overlap */
 #endif
