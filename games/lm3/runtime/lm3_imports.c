@@ -105,6 +105,21 @@ static void hud_option_tick(Ctx *c) {
     }
     was = now;
 }
+/* graphics.ini music = off (#271): the game's sound banks have the events mute_mus and unmute_mus, which mute and unmute
+ * the music bus (cutscenes play on another one and keep their music). The game only posts the first one for a debug
+ * setting (main+0x791d08), so I post them the same way: PostEvent (main+0xa13290) on the audio manager's own object
+ * (*(main+0x1c8f978), +0x180). It answers 0 until the bank with the events is loaded, so keep asking until it takes one. */
+static void music_option_tick(Ctx *c) {
+    static int muted;
+    int want = !game_switch(GAME_SWITCH_MUSIC);
+    uint64_t mgr = *(uint64_t *)(uintptr_t)(GUEST_BASE + 0x1c8f978);
+    if (want == muted || !mgr || !*(uint64_t *)(uintptr_t)(GUEST_BASE + 0x1cade20)) return;      /* the second: Wwise's event list */
+    Ctx keep = *c;
+    c->x[0] = want ? 0x50a73876 : 0x05be69bb; c->x[1] = *(uint64_t *)(uintptr_t)(mgr + 0x180); c->x[2] = c->x[3] = 0;
+    call_guest(c, GUEST_BASE + 0xa13290);
+    if ((uint32_t)c->x[0]) { muted = want; printf("lm3: music %s\n", want ? "off" : "on"); }
+    *c = keep;
+}
 static ImportFn g_pad_state;
 static void hid_GetNpadState_tick(Ctx *c) {
     uint64_t out = A0;
@@ -112,6 +127,7 @@ static void hid_GetNpadState_tick(Ctx *c) {
     g_pad_state(c);
     if (id) return;
     hud_option_tick(c);
+    music_option_tick(c);
     int alone = mp_node_count() < 2;      /* traps: only for a room of this PC alone, they'd change the run for others */
     game_ss_timer_off = !game_switch(GAME_SWITCH_SS_TIMER) && (alone || mp_is_host());      /* the host's clock is the room's */
     game_ss_traps_off = !game_switch(GAME_SWITCH_SS_TRAPS) && alone;
